@@ -149,7 +149,7 @@ class TesteFuncionalCRM(unittest.TestCase):
         uid, u_login, u_nome, u_hash, u_perfil, u_ativo = row
         if u_ativo == 0:
             return False, "Usuário inativo"
-        if self.database.gerar_hash_senha(senha_digitada) != u_hash:
+        if not self.database.verificar_senha(senha_digitada, u_hash):
             return False, "Usuário ou senha incorretos!"
 
         self.st_mock.session_state.logado = True

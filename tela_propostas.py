@@ -1,141 +1,45 @@
 import os
+import io
 import json
 import uuid
-import base64
 import html
-import streamlit as st
-import streamlit.components.v1 as components
+import zlib
+import base64
+import secrets
+import unicodedata
+from datetime import date
 import pandas as pd
-from datetime import date, datetime
-from database import conectar_db, obter_permissoes_perfil
-from utils import formatar_moeda, converter_str_data
+import streamlit as st
+from database import (
+    conectar_db,
+    obter_opcoes_servicos_nomes,
+    obter_servicos_cadastrados,
+    obter_configuracao,
+    salvar_configuracao,
+)
+from utils import limpar_numeros, formatar_cnpj, formatar_moeda, converter_str_data
+
+try:
+    from PIL import Image
+except Exception:
+    Image = None
+
+OBSERVACOES_PADRAO_PROPOSTA = (
+    "Valor da ART por conta do cliente. Valor aproximado R$ 108,43 (cento e oito reais com quarenta e três centavos)\n"
+    "O serviço poderá ser realizado por integrantes da equipe da contratada e/ou por terceiros indicado pela mesma."
+)
+CONDICOES_PAGAMENTO_PADRAO_FALLBACK = "À vista ou boleto conforme acordo comercial."
+CHAVE_CONFIG_CONDICOES_PAGAMENTO = "proposta_condicoes_pagamento_padrao"
+
+EMPRESA_NOME_RODAPE = "SEGSERRA GESTAO EM SAUDE MEDICINA E SEGURANCA DO TRABALHO LTDA"
+EMPRESA_ENDERECO_RODAPE = "Rua Dr José Mário Mônaco, 195 – Centro - Bento Gonçalves – RS"
+EMPRESA_TELEFONE_RODAPE = "(54) 99670-7491"
+EMPRESA_SITE_RODAPE = "www.segserra.com.br"
+EMPRESA_EMAIL_RODAPE = "comercial@segserra.com.br"
 
 
-def formatar_cnpj_exibicao(cnpj_str):
-    numeros = "".join([c for c in str(cnpj_str or "") if c.isdigit()])
-    if len(numeros) == 14:
-        return f"{numeros[:2]}.{numeros[2:5]}.{numeros[5:8]}/{numeros[8:12]}-{numeros[12:]}"
-    return cnpj_str or ""
-
-
-def _perms_usuario():
-    perfil = st.session_state.get("perfil_usuario", "Comercial / Atendimento")
-    return obter_permissoes_perfil(perfil)
-
-
-def _resetar_selecao_tabela_propostas():
-    st.session_state.tabela_propostas_nonce = int(st.session_state.get("tabela_propostas_nonce", 0)) + 1
-    st.session_state.proposta_selecionada_id = None
-
-
-def _focar_primeiro_campo_nova_proposta():
-    components.html(
-        """
-        <script>
-        (function() {
-            const doc = window.parent.document;
-            const anchor = doc.getElementById("ancora_editor_proposta");
-            if (anchor) {
-                anchor.scrollIntoView({ behavior: "smooth", block: "start" });
-            }
-            setTimeout(() => {
-                const inputs = doc.querySelectorAll('input, textarea, div[data-baseweb="select"] input');
-                for (const el of inputs) {
-                    const rect = el.getBoundingClientRect();
-                    if (rect.width > 0 && rect.height > 0 && !el.disabled) {
-                        el.focus();
-                        break;
-                    }
-                }
-            }, 120);
-        })();
-        </script>
-        """,
-        height=0,
-    )
-
-
-def _obter_logo_html():
-    caminho_logo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.png")
-    if os.path.exists(caminho_logo):
-        with open(caminho_logo, "rb") as f:
-            b64 = base64.b64encode(f.read()).decode("utf-8")
-        return f"""
-            <div style="display:flex;align-items:center;gap:14px;">
-                <img src="data:image/png;base64,{b64}" alt="SegSerra"
-                     style="max-height:54px;width:auto;border-radius:6px;background:#ffffff;padding:4px 8px;" />
-                <div>
-                    <div class="prop-marca-sub">Saúde e Segurança do Trabalho</div>
-                </div>
-            </div>
-        """
-    return """
-        <div style="display:flex;align-items:center;gap:12px;">
-            <svg width="36" height="36" viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <rect x="15" y="3" width="10" height="34" rx="3.5" fill="#2dd2cd"/>
-                <rect x="3" y="15" width="34" height="10" rx="3.5" fill="#2dd2cd"/>
-            </svg>
-            <div>
-                <div class="prop-marca-nome">SegSerra</div>
-                <div class="prop-marca-sub">Saúde e Segurança do Trabalho</div>
-            </div>
-        </div>
-    """
-
-
-def _normalizar_itens(itens_servico):
-    normalizados = []
-    for item in (itens_servico or []):
-        desc = str(item.get("servico") or "").strip()
-        try:
-            v_unit = float(item.get("valor_unitario") or 0.0)
-        except Exception:
-            v_unit = 0.0
-        try:
-            qtd = float(item.get("quantidade") or 1.0)
-        except Exception:
-            qtd = 1.0
-        total_item = round(max(0.0, v_unit) * max(0.0, qtd), 2)
-        if desc or v_unit > 0 or qtd > 0:
-            normalizados.append({
-                "servico": desc or "Serviço SST",
-                "valor_unitario": round(max(0.0, v_unit), 2),
-                "quantidade": max(0.0, qtd),
-                "valor_total": total_item,
-            })
-    return normalizados
-
-
-def calcular_total_itens(itens_servico):
-    return round(sum(i["valor_total"] for i in _normalizar_itens(itens_servico)), 2)
-
-
-def _extrair_itens_de_linha_db(row_dict):
-    try:
-        itens = json.loads(row_dict.get("itens_json") or "[]")
-    except Exception:
-        itens = []
-    if itens:
-        return _normalizar_itens(itens)
-    return _normalizar_itens([{
-        "servico": row_dict.get("servicos") or "Serviços SST",
-        "valor_unitario": float(row_dict.get("valor_investimento") or 0.0),
-        "quantidade": 1.0,
-    }])
-
-
-def _montar_contatos_cliente(cli_row):
-    partes = []
-    resp = (cli_row.get("responsavel_pf") or "").strip()
-    tel = (cli_row.get("telefone") or "").strip()
-    email = (cli_row.get("email") or "").strip()
-    if resp:
-        partes.append(resp)
-    if tel:
-        partes.append(tel)
-    if email:
-        partes.append(email)
-    return " | ".join(partes)
+def formatar_cnpj_exibicao(cnpj):
+    return formatar_cnpj(cnpj)
 
 
 def montar_texto_proposta(
@@ -144,61 +48,215 @@ def montar_texto_proposta(
     cnpj_fmt,
     solicitante,
     contatos,
-    itens_servico,
-    condicoes_pag,
-    obs_art,
-    status_proposta="Aguardando Aceite",
+    servicos,
+    valor,
+    condicoes_pagamento,
+    observacoes_art,
+    responsavel_emissao="SegSerra SST",
 ):
-    itens = _normalizar_itens(itens_servico)
-    valor_total = calcular_total_itens(itens)
-    valor_fmt = formatar_moeda(valor_total)
-
+    valor_fmt = formatar_moeda(valor)
     linhas = [
-        "PROPOSTA COMERCIAL",
-        "",
-        f"{data_emissao_str} - Proposta Comercial | Status: {status_proposta}",
-        "",
-        f"Cliente: {razao_social}",
+        "========================================================================",
+        "PROPOSTA COMERCIAL — SEGSERRA SAÚDE E SEGURANÇA DO TRABALHO",
+        "Bento Gonçalves / RS",
+        "========================================================================",
+        f"Data de Emissão: {data_emissao_str}",
+        f"Cliente / Razão Social: {razao_social}",
         f"CNPJ: {cnpj_fmt}",
-        f"Solicitante: {solicitante}",
+        f"Solicitante / Responsável: {solicitante}",
         f"Contatos: {contatos}",
-        "",
-        "Serviços",
+        f"Emitido por: {responsavel_emissao}",
+        "------------------------------------------------------------------------",
+        "ESCOPO DE SERVIÇOS:",
+        str(servicos or "").strip(),
+        "------------------------------------------------------------------------",
+        f"INVESTIMENTO TOTAL: {valor_fmt}",
+        f"CONDIÇÕES DE PAGAMENTO: {condicoes_pagamento or 'A combinar'}",
+        f"OBSERVAÇÕES / ART: {observacoes_art or 'Conforme legislação vigente.'}",
+        "========================================================================",
+        "Termo de Aceite: A confirmação desta proposta implica concordância com",
+        "o escopo técnico, valores e condições descritos acima.",
+        "========================================================================",
     ]
-    for it in itens:
-        qtd_str = f"{it['quantidade']:g}"
-        linhas.append(
-            f"- {it['servico']} | Unit: {formatar_moeda(it['valor_unitario'])} | "
-            f"Qtd: {qtd_str} | Total: {formatar_moeda(it['valor_total'])}"
-        )
-
-    linhas.extend([
-        "",
-        "Investimento",
-        valor_fmt,
-        "",
-        "Condições de pagamento",
-        condicoes_pag.strip(),
-    ])
-    if obs_art.strip():
-        linhas.extend(["", "Observações", obs_art.strip()])
-    linhas.extend([
-        "",
-        "Aceite da proposta comercial",
-        "O aceite desta Proposta Comercial implica na concordância com todos os seus termos. "
-        "Havendo necessidade de alteração em qualquer item após a formalização, este instrumento "
-        "será substituído por um novo, ficando as revisões anteriores integralmente revogadas.",
-        "",
-        f"Bento Gonçalves/RS, {data_emissao_str}.",
-        "",
-        "________________________________________",
-        razao_social,
-        "",
-        "SEGSERRA GESTAO EM SAUDE MEDICINA E SEGURANCA DO TRABALHO LTDA",
-        "Rua Dr José Mário Mônaco, 195 – Centro - Bento Gonçalves – RS",
-        "(54) 3055-3009 | www.segserra.com.br | comercial@segserra.com.br",
-    ])
     return "\n".join(linhas)
+
+
+def _sanitizar_texto_pdf(texto):
+    """Converte texto para caracteres compatíveis com fonte padrão WinAnsi/Latin-1 do PDF."""
+    s = str(texto or "")
+    s = s.replace("—", "-").replace("–", "-").replace("•", "-")
+    s = unicodedata.normalize("NFKC", s)
+    bytes_win = s.encode("latin-1", errors="replace")
+    texto_latin = bytes_win.decode("latin-1")
+    return texto_latin.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+
+def _largura_texto_pdf(texto, size=9.2, bold=False):
+    """Estima a largura em pontos de um texto em fonte Helvetica/Helvetica-Bold."""
+    fator_bold = 1.06 if bold else 1.0
+    total = 0.0
+    for ch in str(texto or ""):
+        if ch == " ":
+            w = 0.28
+        elif ch in "ilIj|!.,;:'\"`":
+            w = 0.27
+        elif ch in "ftJr()-/\\[]{}":
+            w = 0.34
+        elif ch in "mwMW":
+            w = 0.86 if ch.isupper() else 0.80
+        elif ch.isupper():
+            w = 0.70
+        elif ch.isdigit():
+            w = 0.56
+        else:
+            w = 0.54
+        total += w
+    return total * float(size) * fator_bold
+
+
+def _quebrar_linha_pdf_largura(texto, max_largura_pts, size=9.2, bold=False):
+    """Quebra um texto em linhas respeitando a largura máxima disponível em pontos no PDF."""
+    palavras = str(texto or "").split()
+    if not palavras:
+        return [""]
+    linhas = []
+    atual = ""
+    for p in palavras:
+        candidato = p if not atual else f"{atual} {p}"
+        if not atual or _largura_texto_pdf(candidato, size=size, bold=bold) <= max_largura_pts:
+            atual = candidato
+        else:
+            linhas.append(atual)
+            atual = p
+    if atual:
+        linhas.append(atual)
+    return linhas
+
+
+def _quebrar_linha_pdf(texto, max_chars=86):
+    palavras = str(texto or "").split()
+    if not palavras:
+        return [""]
+    linhas = []
+    atual = ""
+    for p in palavras:
+        if not atual:
+            atual = p
+        elif len(atual) + 1 + len(p) <= max_chars:
+            atual += " " + p
+        else:
+            linhas.append(atual)
+            atual = p
+    if atual:
+        linhas.append(atual)
+    return linhas
+
+
+def _caminho_logo_segserra():
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.png")
+
+
+def _obter_logo_pdf_xobject(bg_rgb=(15, 47, 52), alvo_altura=240):
+    caminho_logo = _caminho_logo_segserra()
+    if Image is None or not os.path.exists(caminho_logo):
+        return None
+    try:
+        with Image.open(caminho_logo) as im_raw:
+            im = im_raw.convert("RGBA")
+            bbox = im.getbbox()
+            if bbox:
+                im = im.crop(bbox)
+            w_orig, h_orig = im.size
+            if w_orig <= 0 or h_orig <= 0:
+                return None
+            escala = float(alvo_altura) / float(h_orig)
+            novo_w = max(1, int(round(w_orig * escala)))
+            novo_h = max(1, int(round(alvo_altura)))
+            resample = getattr(getattr(Image, "Resampling", Image), "LANCZOS", Image.BICUBIC)
+            im = im.resize((novo_w, novo_h), resample)
+            fundo = Image.new("RGB", (novo_w, novo_h), bg_rgb)
+            fundo.paste(im, (0, 0), im.split()[3])
+            comp = zlib.compress(fundo.tobytes(), level=6)
+            return novo_w, novo_h, comp
+    except Exception:
+        return None
+
+
+def _obter_logo_html():
+    caminho_logo = _caminho_logo_segserra()
+    if os.path.exists(caminho_logo):
+        png_bytes = None
+        if Image is not None:
+            try:
+                with Image.open(caminho_logo) as im_raw:
+                    im = im_raw.convert("RGBA")
+                    bbox = im.getbbox()
+                    if bbox:
+                        im = im.crop(bbox)
+                    buf = io.BytesIO()
+                    im.save(buf, format="PNG")
+                    png_bytes = buf.getvalue()
+            except Exception:
+                png_bytes = None
+        if png_bytes is None:
+            with open(caminho_logo, "rb") as f:
+                png_bytes = f.read()
+        b64 = base64.b64encode(png_bytes).decode("utf-8")
+        return f"""
+            <div style="display:flex;align-items:center;gap:16px;">
+                <img src="data:image/png;base64,{b64}" alt="SegSerra"
+                     style="height:64px;width:auto;display:block;" />
+                <div>
+                    <div class="prop-marca-sub">Saúde e Segurança do Trabalho</div>
+                </div>
+            </div>
+        """
+    return """
+        <div style="display:flex;align-items:center;gap:12px;">
+            <div>
+                <div class="prop-marca-nome">SegSerra</div>
+                <div class="prop-marca-sub">Saúde e Segurança do Trabalho</div>
+            </div>
+        </div>
+    """
+
+
+def _normalizar_itens_layout(itens_lista, servicos_texto="", valor_total=0.0):
+    normalizados = []
+    for it in (itens_lista or []):
+        desc = str(it.get("servico") or "").strip()
+        try:
+            qtd = float(it.get("quantidade") or 1.0)
+        except Exception:
+            qtd = 1.0
+        try:
+            v_unit = float(it.get("valor_unitario") or 0.0)
+        except Exception:
+            v_unit = 0.0
+        sub_raw = it.get("subtotal") if it.get("subtotal") is not None else it.get("valor_total")
+        try:
+            total_item = float(sub_raw) if sub_raw is not None else round(max(0.0, qtd) * max(0.0, v_unit), 2)
+        except Exception:
+            total_item = round(max(0.0, qtd) * max(0.0, v_unit), 2)
+        if desc or v_unit > 0 or total_item > 0:
+            normalizados.append(
+                {
+                    "servico": desc or "Serviço SST",
+                    "valor_unitario": round(max(0.0, v_unit), 2),
+                    "quantidade": max(0.0, qtd),
+                    "valor_total": round(max(0.0, total_item), 2),
+                }
+            )
+    if not normalizados and (str(servicos_texto or "").strip() or float(valor_total or 0.0) > 0):
+        normalizados.append(
+            {
+                "servico": str(servicos_texto or "Serviços SST").strip(),
+                "valor_unitario": round(max(0.0, float(valor_total or 0.0)), 2),
+                "quantidade": 1.0,
+                "valor_total": round(max(0.0, float(valor_total or 0.0)), 2),
+            }
+        )
+    return normalizados
 
 
 def montar_html_proposta(
@@ -212,26 +270,33 @@ def montar_html_proposta(
     obs_art,
     status_proposta="Aguardando Aceite",
     data_aceite="",
-    para_impressao_tela=False,
-    exibir_botao_imprimir=False,
+    numero_proposta=None,
+    valor_total_override=None,
+    servicos_texto="",
 ):
-    itens = _normalizar_itens(itens_servico)
-    valor_total = calcular_total_itens(itens)
+    itens = _normalizar_itens_layout(itens_servico, servicos_texto=servicos_texto, valor_total=valor_total_override or 0.0)
+    valor_total = (
+        float(valor_total_override)
+        if valor_total_override is not None
+        else round(sum(i["valor_total"] for i in itens), 2)
+    )
     valor_fmt = html.escape(formatar_moeda(valor_total))
 
-    e_razao = html.escape(razao_social or "")
-    e_cnpj = html.escape(cnpj_fmt or "")
-    e_solicitante = html.escape(solicitante or "")
-    e_contatos = html.escape(contatos or "—")
-    e_data = html.escape(data_emissao_str or "")
-    e_cond = html.escape(condicoes_pag or "—")
-    e_status = html.escape(status_proposta or "Aguardando Aceite")
-    e_obs = html.escape(obs_art.strip()) if obs_art and obs_art.strip() else ""
+    e_razao = html.escape(str(razao_social or ""))
+    e_cnpj = html.escape(str(cnpj_fmt or ""))
+    e_solicitante = html.escape(str(solicitante or "—"))
+    e_contatos = html.escape(str(contatos or "—"))
+    e_data = html.escape(str(data_emissao_str or ""))
+    e_cond = html.escape(str(condicoes_pag or "—"))
+    e_status = html.escape(str(status_proposta or "Aguardando Aceite"))
+    e_obs = html.escape(str(obs_art).strip()) if obs_art and str(obs_art).strip() else ""
     logo_html = _obter_logo_html()
+
+    tag_numero = f"Proposta Comercial #{html.escape(str(numero_proposta))}" if numero_proposta not in (None, "", "NOVA") else "Proposta Comercial"
 
     linhas_tabela = []
     for it in itens:
-        e_srv = html.escape(it["servico"])
+        e_srv = html.escape(it["servico"]).replace("\n", "<br>")
         e_unit = html.escape(formatar_moeda(it["valor_unitario"]))
         e_qtd = html.escape(f"{it['quantidade']:g}")
         e_tot = html.escape(formatar_moeda(it["valor_total"]))
@@ -265,24 +330,7 @@ def montar_html_proposta(
     else:
         badge_cor_bg, badge_cor_txt = "#fef9c3", "#854d0e"
 
-    info_aceite = f" em {html.escape(data_aceite)}" if data_aceite else ""
-
-    botao_pdf_html = ""
-    if exibir_botao_imprimir:
-        botao_pdf_html = """
-        <div class="prop-barra-pdf no-print">
-            <button type="button" class="prop-btn-pdf" onclick="window.print()">
-                📄 Baixar / Imprimir em PDF
-            </button>
-        </div>
-        """
-
-    css_tela_extra = "" if para_impressao_tela else """
-        .prop-folha {
-            box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
-            border: 1px solid #e2e8f0;
-        }
-    """
+    info_aceite = f" em {html.escape(str(data_aceite))}" if data_aceite else ""
 
     return f"""<!DOCTYPE html>
 <html lang="pt-BR">
@@ -300,37 +348,19 @@ def montar_html_proposta(
     body {{
         font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
         color: #1e293b;
-        background: #f8fafc;
+        background: transparent;
         margin: 0;
-        padding: { "0" if para_impressao_tela else "12px" };
+        padding: 4px 2px 12px 2px;
         line-height: 1.55;
-    }}
-    .prop-barra-pdf {{
-        max-width: 820px;
-        margin: 0 auto 12px auto;
-        display: flex;
-        justify-content: flex-end;
-    }}
-    .prop-btn-pdf {{
-        background: #0f2f34;
-        color: #ffffff;
-        border: 1px solid #0f5257;
-        border-radius: 6px;
-        padding: 8px 16px;
-        font-size: 13px;
-        font-weight: 600;
-        cursor: pointer;
-    }}
-    .prop-btn-pdf:hover {{
-        background: #0f5257;
     }}
     .prop-folha {{
         background: #ffffff;
-        max-width: 820px;
+        max-width: 860px;
         margin: 0 auto;
         border-radius: 10px;
         overflow: hidden;
-        {css_tela_extra}
+        box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
+        border: 1px solid #e2e8f0;
     }}
     .prop-topo {{
         background: #0f2f34;
@@ -539,29 +569,14 @@ def montar_html_proposta(
     .prop-rodape strong {{
         color: #0f2f34;
     }}
-    @media print {{
-        body {{
-            background: #ffffff;
-            padding: 0;
-        }}
-        .prop-folha {{
-            box-shadow: none;
-            border: none;
-            max-width: 100%;
-        }}
-        .no-print {{
-            display: none !important;
-        }}
-    }}
 </style>
 </head>
 <body>
-    {botao_pdf_html}
     <div class="prop-folha">
         <div class="prop-topo">
             {logo_html}
             <div class="prop-doc-meta">
-                <div class="prop-doc-tag">Proposta Comercial</div>
+                <div class="prop-doc-tag">{tag_numero}</div>
                 <div class="prop-doc-data">Emissão: <strong>{e_data}</strong></div>
                 <div class="prop-status-badge">{e_status}{info_aceite}</div>
             </div>
@@ -636,799 +651,1215 @@ def montar_html_proposta(
         </div>
 
         <div class="prop-rodape">
-            <strong>SEGSERRA GESTAO EM SAUDE MEDICINA E SEGURANCA DO TRABALHO LTDA</strong><br>
-            Rua Dr José Mário Mônaco, 195 – Centro - Bento Gonçalves – RS<br>
-            (54) 3055-3009 &nbsp;|&nbsp; www.segserra.com.br &nbsp;|&nbsp; comercial@segserra.com.br
+            <strong>{html.escape(EMPRESA_NOME_RODAPE)}</strong><br>
+            {html.escape(EMPRESA_ENDERECO_RODAPE)}<br>
+            {html.escape(EMPRESA_TELEFONE_RODAPE)} &nbsp;|&nbsp; {html.escape(EMPRESA_SITE_RODAPE)} &nbsp;|&nbsp; {html.escape(EMPRESA_EMAIL_RODAPE)}
         </div>
     </div>
 </body>
 </html>"""
 
 
-def renderizar_aceite_cliente_por_token(token_aceite):
-    """Tela de aceite comercial acessada pelo cliente via link (?proposta=<token>)."""
-    conn = conectar_db()
-    df_p = pd.read_sql_query("""
-        SELECT p.*, c.razao_social, c.cnpj
-        FROM propostas p
-        JOIN clientes c ON p.cliente_id = c.id
-        WHERE p.token_aceite = ?
-    """, conn, params=(str(token_aceite).strip(),))
-    conn.close()
-
-    if df_p.empty:
-        st.error("Link de proposta comercial inválido ou não encontrado.")
-        return
-
-    row = df_p.iloc[0]
-    itens = _extrair_itens_de_linha_db(dict(row))
-
-    status_atual = row.get("status_proposta") or "Aguardando Aceite"
-    data_aceite_atual = row.get("data_aceite") or ""
-    cnpj_fmt = formatar_cnpj_exibicao(row["cnpj"])
-
-    html_cliente = montar_html_proposta(
-        data_emissao_str=row["data_emissao"],
-        razao_social=row["razao_social"],
-        cnpj_fmt=cnpj_fmt,
-        solicitante=row["solicitante"],
-        contatos=row["contatos"],
-        itens_servico=itens,
-        condicoes_pag=row["condicoes_pagamento"],
-        obs_art=row["observacoes_art"],
-        status_proposta=status_atual,
-        data_aceite=data_aceite_atual,
-        para_impressao_tela=True,
-        exibir_botao_imprimir=True,
-    )
-
-    st.components.v1.html(html_cliente, height=820, scrolling=True)
-
-    with st.container(border=True):
-        st.subheader("Confirmação de Aceite Comercial")
-        if status_atual == "Aprovada":
-            st.success(
-                f"✅ Esta proposta comercial foi **Aprovada** em {data_aceite_atual or 'data registrada'}. "
-                "A equipe da SegSerra já foi notificada e dará andamento ao atendimento."
-            )
-        elif status_atual in ("Recusada", "Cancelada"):
-            st.warning(f"Esta proposta comercial consta atualmente como **{status_atual}**.")
-        else:
-            aceitou = st.checkbox(
-                "Aceito os termos desta proposta comercial.",
-                key="chk_aceite_termos_cliente",
-            )
-            if st.button("Confirmar Aceite da Proposta", type="primary", disabled=not aceitou):
-                agora_str = datetime.now().strftime("%d/%m/%Y às %H:%M")
-                conn = conectar_db()
-                conn.execute("""
-                    UPDATE propostas
-                    SET status_proposta = 'Aprovada', data_aceite = ?
-                    WHERE id = ?
-                """, (agora_str, int(row["id"])))
-                conn.execute("""
-                    UPDATE clientes
-                    SET etapa_funil = '5. Fechado (Cliente Ativo)'
-                    WHERE id = ?
-                """, (int(row["cliente_id"]),))
-                conn.commit()
-                conn.close()
-                st.success(
-                    f"✅ Aceite registrado com sucesso em {agora_str}! "
-                    "O status da proposta agora consta como **Aprovada**."
-                )
-                st.rerun()
-
-
-def _preparar_itens_formulario(chave_sessao, itens_iniciais=None, valor_padrao=900.0):
-    if chave_sessao not in st.session_state or not st.session_state[chave_sessao]:
-        if itens_iniciais:
-            st.session_state[chave_sessao] = [
-                {
-                    "servico": i["servico"],
-                    "valor_unitario": float(i["valor_unitario"]),
-                    "quantidade": float(i["quantidade"]),
-                }
-                for i in _normalizar_itens(itens_iniciais)
-            ]
-        else:
-            st.session_state[chave_sessao] = [
-                {
-                    "servico": "Emissão/Renovação dos laudos de saúde e segurança do trabalho (PGR/PCMSO/LTCAT) com validade de 12 meses.",
-                    "valor_unitario": float(valor_padrao or 900.0),
-                    "quantidade": 1.0,
-                }
-            ]
-    return st.session_state[chave_sessao]
-
-
-def _renderizar_editor_itens(chave_sessao, prefixo_widget):
-    st.markdown("#### Escopo dos Serviços (Serviço, Valor unitário, Quantidade e Valor total)")
-    itens_atuais = st.session_state[chave_sessao]
-
-    col_add, col_rem, _ = st.columns([1.2, 1.4, 2.4])
-    with col_add:
-        if st.button("➕ Adicionar linha", key=f"{prefixo_widget}_add"):
-            itens_atuais.append({"servico": "", "valor_unitario": 0.0, "quantidade": 1.0})
-            st.rerun()
-    with col_rem:
-        if st.button("➖ Remover última linha", key=f"{prefixo_widget}_rem", disabled=len(itens_atuais) <= 1):
-            itens_atuais.pop()
-            st.rerun()
-
-    itens_editados = []
-    for idx, item in enumerate(itens_atuais):
-        col_s, col_u, col_q, col_t, col_del = st.columns([3.2, 1.3, 1.0, 1.3, 0.5])
-        with col_s:
-            srv_val = st.text_input(
-                "Serviço",
-                value=item.get("servico", ""),
-                key=f"{prefixo_widget}_srv_{idx}",
-                label_visibility="collapsed" if idx > 0 else "visible",
-                placeholder="Descrição do serviço",
-            )
-        with col_u:
-            unit_val = st.number_input(
-                "Valor unitário (R$)",
-                min_value=0.0,
-                step=50.0,
-                value=float(item.get("valor_unitario") or 0.0),
-                key=f"{prefixo_widget}_unit_{idx}",
-                label_visibility="collapsed" if idx > 0 else "visible",
-            )
-        with col_q:
-            qtd_val = st.number_input(
-                "Quantidade",
-                min_value=0.0,
-                step=1.0,
-                value=float(item.get("quantidade") or 1.0),
-                key=f"{prefixo_widget}_qtd_{idx}",
-                label_visibility="collapsed" if idx > 0 else "visible",
-            )
-        tot_linha = round(float(unit_val) * float(qtd_val), 2)
-        with col_t:
-            if idx == 0:
-                st.caption("Valor total")
-            st.markdown(f"**{formatar_moeda(tot_linha)}**")
-        with col_del:
-            if idx == 0:
-                st.caption("")
-            if st.button("🗑️", key=f"{prefixo_widget}_del_{idx}", disabled=len(itens_atuais) <= 1, help="Remover linha"):
-                itens_atuais.pop(idx)
-                st.rerun()
-
-        itens_editados.append({
-            "servico": srv_val,
-            "valor_unitario": float(unit_val),
-            "quantidade": float(qtd_val),
-            "valor_total": tot_linha,
-        })
-
-    st.session_state[chave_sessao] = itens_editados
-    itens_validos = _normalizar_itens(itens_editados)
-    return itens_validos, calcular_total_itens(itens_validos)
-
-
-def _exibir_pre_visualizacao(
-    data_fmt,
+def gerar_pdf_proposta_bytes(
+    numero_proposta,
+    data_emissao_str,
     razao_social,
     cnpj_fmt,
     solicitante,
     contatos,
-    itens_validos,
-    cond_pag,
-    obs_art,
+    itens_lista,
+    servicos_texto,
+    valor_total,
+    condicoes_pagamento,
+    observacoes_art,
+    responsavel_emissao="SegSerra SST",
     status_proposta="Aguardando Aceite",
-    data_aceite="",
-    chave_expander="exp_txt_prop",
 ):
-    texto_gerado = montar_texto_proposta(
-        data_fmt,
-        razao_social,
-        cnpj_fmt,
-        solicitante,
-        contatos,
-        itens_validos,
-        cond_pag,
-        obs_art,
-        status_proposta=status_proposta,
+    """Gera um arquivo .pdf válido no layout padrão SegSerra com o logotipo oficial."""
+    itens = _normalizar_itens_layout(itens_lista, servicos_texto=servicos_texto, valor_total=valor_total)
+    total_final = float(valor_total) if valor_total is not None else round(sum(i["valor_total"] for i in itens), 2)
+    logo_pdf = _obter_logo_pdf_xobject()
+
+    paginas_cmds = []
+    cmds = []
+
+    def texto(x, y, txt, bold=False, size=10, rgb=(0.118, 0.161, 0.231)):
+        fonte = "/F2" if bold else "/F1"
+        r, g, b = rgb
+        t = _sanitizar_texto_pdf(txt)
+        cmds.append(f"{r:.3f} {g:.3f} {b:.3f} rg BT {fonte} {size} Tf {x:.1f} {y:.1f} Td ({t}) Tj ET")
+
+    def retangulo(x, y, w, h, fill_rgb=None, stroke_rgb=None, line_w=0.8):
+        if fill_rgb is not None:
+            r, g, b = fill_rgb
+            cmds.append(f"{r:.3f} {g:.3f} {b:.3f} rg {x:.1f} {y:.1f} {w:.1f} {h:.1f} re f")
+        if stroke_rgb is not None:
+            r, g, b = stroke_rgb
+            cmds.append(f"{line_w:.2f} w {r:.3f} {g:.3f} {b:.3f} RG {x:.1f} {y:.1f} {w:.1f} {h:.1f} re S")
+
+    def linha(x1, y1, x2, y2, stroke_rgb=(0.886, 0.910, 0.941), line_w=0.8):
+        r, g, b = stroke_rgb
+        cmds.append(f"{line_w:.2f} w {r:.3f} {g:.3f} {b:.3f} RG {x1:.1f} {y1:.1f} m {x2:.1f} {y2:.1f} l S")
+
+    def texto_centralizado(x_ini, largura, y, txt, bold=False, size=9.0, rgb=(0.118, 0.161, 0.231)):
+        w_txt = _largura_texto_pdf(txt, size=size, bold=bold)
+        x = x_ini + max(0.0, (largura - w_txt) / 2.0)
+        texto(x, y, txt, bold=bold, size=size, rgb=rgb)
+
+    def desenhar_cabecalho(primeira=True):
+        if primeira:
+            retangulo(0, 756, 595, 86, fill_rgb=(0.059, 0.184, 0.204))
+            retangulo(0, 751, 595, 5, fill_rgb=(0.176, 0.824, 0.804))
+            if logo_pdf is not None:
+                img_w, img_h, _ = logo_pdf
+                draw_h = 62.0
+                draw_w = draw_h * (float(img_w) / float(img_h))
+                cmds.append(f"q {draw_w:.1f} 0 0 {draw_h:.1f} 45.0 768.0 cm /Im1 Do Q")
+                texto(45.0 + draw_w + 14.0, 795.0, "SAÚDE E SEGURANÇA DO TRABALHO", bold=True, size=8.0, rgb=(0.600, 0.965, 0.894))
+            else:
+                texto(45, 796, "SegSerra", bold=True, size=18, rgb=(1.0, 1.0, 1.0))
+                texto(45, 781, "SAÚDE E SEGURANÇA DO TRABALHO", bold=True, size=7.5, rgb=(0.600, 0.965, 0.894))
+
+            tag_num = f"PROPOSTA COMERCIAL #{numero_proposta}" if numero_proposta not in (None, "", "NOVA") else "PROPOSTA COMERCIAL"
+            texto(360, 811, tag_num, bold=True, size=9, rgb=(0.176, 0.824, 0.804))
+            texto(360, 795, f"Emissão: {data_emissao_str}", bold=False, size=9.5, rgb=(0.886, 0.910, 0.941))
+            texto(360, 780, f"Status: {status_proposta}", bold=True, size=8.5, rgb=(0.996, 0.941, 0.541))
+            return 730.0
+        retangulo(0, 812, 595, 30, fill_rgb=(0.059, 0.184, 0.204))
+        retangulo(0, 809, 595, 3, fill_rgb=(0.176, 0.824, 0.804))
+        texto(45, 822, "SegSerra - Proposta Comercial (continuação)", bold=True, size=9.5, rgb=(1.0, 1.0, 1.0))
+        return 788.0
+
+    def desenhar_rodape():
+        retangulo(0, 0, 595, 52, fill_rgb=(0.945, 0.961, 0.976))
+        linha(0, 52, 595, 52, stroke_rgb=(0.886, 0.910, 0.941), line_w=0.8)
+        texto_centralizado(0, 595, 36, EMPRESA_NOME_RODAPE, bold=True, size=8, rgb=(0.059, 0.184, 0.204))
+        texto_centralizado(0, 595, 23, EMPRESA_ENDERECO_RODAPE, bold=False, size=7.5, rgb=(0.278, 0.333, 0.412))
+        texto_centralizado(
+            0,
+            595,
+            11,
+            f"{EMPRESA_TELEFONE_RODAPE}  |  {EMPRESA_SITE_RODAPE}  |  {EMPRESA_EMAIL_RODAPE}",
+            bold=False,
+            size=7.5,
+            rgb=(0.278, 0.333, 0.412),
+        )
+
+    def nova_pagina():
+        nonlocal cmds
+        desenhar_rodape()
+        paginas_cmds.append("\n".join(cmds))
+        cmds = []
+        return desenhar_cabecalho(primeira=False)
+
+    y = desenhar_cabecalho(primeira=True)
+
+    # Quadro de Dados do Cliente
+    l_razao = _quebrar_linha_pdf_largura(razao_social or "-", 245, size=10, bold=True)
+    l_cnpj = _quebrar_linha_pdf_largura(cnpj_fmt or "-", 220, size=10, bold=True)
+    l_sol = _quebrar_linha_pdf_largura(solicitante or "-", 245, size=9.5, bold=True)
+    l_cont = _quebrar_linha_pdf_largura(contatos or "-", 220, size=9.5, bold=False)
+    bloco1_h = max(len(l_razao), len(l_cnpj)) * 13 + 16
+    bloco2_h = max(len(l_sol), len(l_cont)) * 13 + 16
+    card_h = bloco1_h + bloco2_h + 18
+    card_y = y - card_h
+
+    retangulo(45, card_y, 505, card_h, fill_rgb=(0.973, 0.980, 0.988), stroke_rgb=(0.886, 0.910, 0.941))
+    retangulo(45, card_y, 4, card_h, fill_rgb=(0.059, 0.322, 0.341))
+
+    cy = y - 16
+    texto(58, cy, "CLIENTE / RAZÃO SOCIAL", bold=True, size=7.5, rgb=(0.392, 0.455, 0.545))
+    texto(315, cy, "CNPJ", bold=True, size=7.5, rgb=(0.392, 0.455, 0.545))
+    cy -= 13
+    for idx_l, lr in enumerate(l_razao):
+        texto(58, cy - idx_l * 13, lr, bold=True, size=10, rgb=(0.059, 0.090, 0.165))
+    for idx_l, lc in enumerate(l_cnpj):
+        texto(315, cy - idx_l * 13, lc, bold=True, size=10, rgb=(0.059, 0.090, 0.165))
+
+    cy = y - 16 - bloco1_h
+    texto(58, cy, "SOLICITANTE", bold=True, size=7.5, rgb=(0.392, 0.455, 0.545))
+    texto(315, cy, "CONTATOS", bold=True, size=7.5, rgb=(0.392, 0.455, 0.545))
+    cy -= 13
+    for idx_l, ls in enumerate(l_sol):
+        texto(58, cy - idx_l * 13, ls, bold=True, size=9.5, rgb=(0.059, 0.090, 0.165))
+    for idx_l, lct in enumerate(l_cont):
+        texto(315, cy - idx_l * 13, lct, bold=False, size=9.5, rgb=(0.059, 0.090, 0.165))
+
+    y = card_y - 24
+
+    # Escopo dos Serviços (tabela 4 colunas)
+    def desenhar_cabecalho_tabela(y_pos):
+        texto(45, y_pos, "ESCOPO DOS SERVIÇOS", bold=True, size=9.5, rgb=(0.059, 0.322, 0.341))
+        linha(45, y_pos - 5, 550, y_pos - 5, stroke_rgb=(0.886, 0.910, 0.941), line_w=0.8)
+        y_hdr = y_pos - 28
+        retangulo(45, y_hdr, 505, 20, fill_rgb=(0.945, 0.961, 0.976))
+        linha(45, y_hdr, 550, y_hdr, stroke_rgb=(0.796, 0.835, 0.882), line_w=1.2)
+        texto(52, y_hdr + 6, "Serviço", bold=True, size=9, rgb=(0.059, 0.184, 0.204))
+        texto(330, y_hdr + 6, "Valor unitário", bold=True, size=9, rgb=(0.059, 0.184, 0.204))
+        texto(422, y_hdr + 6, "Qtd", bold=True, size=9, rgb=(0.059, 0.184, 0.204))
+        texto(468, y_hdr + 6, "Valor total", bold=True, size=9, rgb=(0.059, 0.184, 0.204))
+        return y_hdr - 6
+
+    y = desenhar_cabecalho_tabela(y)
+
+    if not itens:
+        texto(52, y - 10, "Nenhum item adicionado.", bold=False, size=9.5, rgb=(0.392, 0.455, 0.545))
+        y -= 26
+    else:
+        for it in itens:
+            linhas_srv = []
+            for raw_s in str(it["servico"]).splitlines():
+                linhas_srv.extend(_quebrar_linha_pdf_largura(raw_s, 268, size=9.2, bold=False))
+            row_h = max(20, len(linhas_srv) * 13 + 8)
+            if y - row_h < 90:
+                y = nova_pagina()
+                y = desenhar_cabecalho_tabela(y)
+            ty = y - 10
+            for idx_s, ls in enumerate(linhas_srv):
+                texto(52, ty - idx_s * 13, ls, bold=False, size=9.2, rgb=(0.118, 0.161, 0.231))
+            texto(330, ty, formatar_moeda(it["valor_unitario"]), bold=False, size=9.2, rgb=(0.118, 0.161, 0.231))
+            texto(425, ty, f"{it['quantidade']:g}", bold=False, size=9.2, rgb=(0.118, 0.161, 0.231))
+            texto(468, ty, formatar_moeda(it["valor_total"]), bold=True, size=9.2, rgb=(0.059, 0.322, 0.341))
+            y -= row_h
+            linha(45, y + 2, 550, y + 2, stroke_rgb=(0.886, 0.910, 0.941), line_w=0.6)
+
+    y -= 18
+
+    # Quadro Destaque Comercial (Investimento + Condições de Pagamento)
+    l_cond = _quebrar_linha_pdf_largura(condicoes_pagamento or "A combinar", 302, size=9.5, bold=False)
+    dest_h = max(54, len(l_cond) * 13 + 30)
+    if y - dest_h < 90:
+        y = nova_pagina()
+    dest_y = y - dest_h
+    retangulo(45, dest_y, 505, dest_h, fill_rgb=(0.957, 0.984, 0.984), stroke_rgb=(0.800, 0.933, 0.933))
+    texto(58, y - 16, "INVESTIMENTO", bold=True, size=7.5, rgb=(0.392, 0.455, 0.545))
+    texto(58, y - 38, formatar_moeda(total_final), bold=True, size=16, rgb=(0.059, 0.322, 0.341))
+    texto(235, y - 16, "CONDIÇÕES DE PAGAMENTO", bold=True, size=7.5, rgb=(0.392, 0.455, 0.545))
+    for idx_c, lc in enumerate(l_cond):
+        texto(235, y - 31 - idx_c * 13, lc, bold=False, size=9.5, rgb=(0.059, 0.090, 0.165))
+    y = dest_y - 22
+
+    # Observações Técnicas e Legais
+    if observacoes_art and str(observacoes_art).strip():
+        l_obs = []
+        for raw_o in str(observacoes_art).strip().splitlines():
+            l_obs.extend(_quebrar_linha_pdf_largura(raw_o, 500, size=9.0, bold=False))
+        if y - 40 < 90:
+            y = nova_pagina()
+        texto(45, y, "OBSERVAÇÕES TÉCNICAS E LEGAIS", bold=True, size=9.5, rgb=(0.059, 0.322, 0.341))
+        linha(45, y - 5, 550, y - 5, stroke_rgb=(0.886, 0.910, 0.941), line_w=0.8)
+        y -= 20
+        for lo in l_obs:
+            if y < 85:
+                y = nova_pagina()
+            texto(45, y, lo, bold=False, size=9.0, rgb=(0.200, 0.255, 0.333))
+            y -= 13.5
+        y -= 12
+
+    # Aceite da Proposta Comercial + Assinatura
+    texto_aceite = (
+        "O aceite desta Proposta Comercial implica na concordância com todos os seus termos. "
+        "Havendo necessidade de alteração em qualquer item após a formalização, este instrumento "
+        "será substituído por um novo, ficando as revisões anteriores integralmente revogadas."
     )
-    html_preview = montar_html_proposta(
-        data_fmt,
-        razao_social,
-        cnpj_fmt,
-        solicitante,
-        contatos,
-        itens_validos,
-        cond_pag,
-        obs_art,
-        status_proposta=status_proposta,
-        data_aceite=data_aceite,
-        para_impressao_tela=True,
+    l_aceite = _quebrar_linha_pdf_largura(texto_aceite, 478, size=8.8, bold=False)
+    l_ass = _quebrar_linha_pdf_largura(razao_social or "", 230, size=9.0, bold=True)
+    aceite_h = len(l_aceite) * 12.5 + 30
+    bloco_final_h = aceite_h + 62 + max(1, len(l_ass)) * 12
+    if y - bloco_final_h < 68:
+        y = nova_pagina()
+
+    aceite_y = y - aceite_h
+    retangulo(45, aceite_y, 505, aceite_h, fill_rgb=(0.973, 0.980, 0.988), stroke_rgb=(0.886, 0.910, 0.941))
+    texto(58, y - 16, "ACEITE DA PROPOSTA COMERCIAL", bold=True, size=8.5, rgb=(0.059, 0.322, 0.341))
+    for idx_a, la in enumerate(l_aceite):
+        texto(58, y - 30 - idx_a * 12.5, la, bold=False, size=8.8, rgb=(0.278, 0.333, 0.412))
+
+    y_sig = aceite_y - 46
+    texto(45, y_sig, f"Bento Gonçalves/RS, {data_emissao_str}.", bold=False, size=9.5, rgb=(0.200, 0.255, 0.333))
+    linha(320, y_sig + 8, 550, y_sig + 8, stroke_rgb=(0.200, 0.255, 0.333), line_w=0.8)
+    for idx_ass, linha_ass in enumerate(l_ass):
+        texto_centralizado(320, 230, y_sig - 6 - idx_ass * 12, linha_ass, bold=True, size=9.0, rgb=(0.059, 0.090, 0.165))
+
+    desenhar_rodape()
+    paginas_cmds.append("\n".join(cmds))
+
+    # Montagem estrutural PDF 1.4
+    objetos = []
+    num_paginas = len(paginas_cmds)
+    base_page_id = 6 if logo_pdf is not None else 5
+    ids_paginas = [base_page_id + i * 2 for i in range(num_paginas)]
+    kids_str = " ".join(f"{pid} 0 R" for pid in ids_paginas)
+
+    objetos.append("<< /Type /Catalog /Pages 2 0 R >>")
+    objetos.append(f"<< /Type /Pages /Kids [{kids_str}] /Count {num_paginas} >>")
+    objetos.append("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+    objetos.append("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>")
+
+    if logo_pdf is not None:
+        img_w, img_h, img_comp = logo_pdf
+        objetos.append(
+            f"<< /Type /XObject /Subtype /Image /Width {img_w} /Height {img_h} "
+            f"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode "
+            f"/Length {len(img_comp)} >>\nstream\n".encode("latin-1")
+            + img_comp
+            + b"\nendstream"
+        )
+        recursos_str = "/Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << /Im1 5 0 R >> >>"
+    else:
+        recursos_str = "/Resources << /Font << /F1 3 0 R /F2 4 0 R >> >>"
+
+    for idx, stream_str in enumerate(paginas_cmds):
+        page_id = base_page_id + idx * 2
+        content_id = page_id + 1
+        stream_bytes = stream_str.encode("latin-1", errors="replace")
+        objetos.append(
+            f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] "
+            f"{recursos_str} /Contents {content_id} 0 R >>"
+        )
+        objetos.append((f"<< /Length {len(stream_bytes)} >>\nstream\n".encode("latin-1") + stream_bytes + b"\nendstream"))
+
+    saida = bytearray(b"%PDF-1.4\n")
+    offsets = [0]
+    for obj_num, obj in enumerate(objetos, start=1):
+        offsets.append(len(saida))
+        saida.extend(f"{obj_num} 0 obj\n".encode("latin-1"))
+        if isinstance(obj, bytes):
+            saida.extend(obj)
+        else:
+            saida.extend(obj.encode("latin-1"))
+        saida.extend(b"\nendobj\n")
+
+    xref_pos = len(saida)
+    saida.extend(f"xref\n0 {len(objetos) + 1}\n".encode("latin-1"))
+    saida.extend(b"0000000000 65535 f \n")
+    for off in offsets[1:]:
+        saida.extend(f"{off:010d} 00000 n \n".encode("latin-1"))
+
+    saida.extend(
+        f"trailer\n<< /Size {len(objetos) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("latin-1")
     )
-    st.subheader("Pré-visualização da Proposta")
-    st.components.v1.html(html_preview, height=780, scrolling=True)
-
-    with st.expander("📋 Versão em Texto Simples (para copiar e colar)", expanded=False, key=chave_expander):
-        st.code(texto_gerado, language="text")
+    return bytes(saida)
 
 
-def _renderizar_tela_edicao_proposta(proposta_id, pode_editar, pode_excluir):
-    conn = conectar_db()
-    df_p = pd.read_sql_query("""
-        SELECT p.*, c.razao_social, c.cnpj
-        FROM propostas p
-        JOIN clientes c ON p.cliente_id = c.id
-        WHERE p.id = ?
-    """, conn, params=(int(proposta_id),))
-    conn.close()
+STATUS_PROPOSTA_OPCOES = ["Aguardando Aceite", "Aprovada", "Recusada", "Cancelada"]
 
-    if df_p.empty:
-        st.error("Proposta não localizada.")
-        _resetar_selecao_tabela_propostas()
+
+def _novo_item_proposta(servico, quantidade=1.0, valor_unitario=0.0):
+    return {
+        "uid": uuid.uuid4().hex[:8],
+        "servico": servico,
+        "quantidade": float(quantidade),
+        "valor_unitario": float(valor_unitario),
+    }
+
+
+def _garantir_itens_sessao(chave="itens_proposta_atual", servicos_opcoes=None):
+    opcoes = servicos_opcoes or obter_opcoes_servicos_nomes(apenas_ativos=True)
+    if chave not in st.session_state or not st.session_state[chave]:
+        st.session_state[chave] = [
+            _novo_item_proposta(opcoes[0] if opcoes else "Outros", 1.0, 0.0)
+        ]
+    else:
+        for item in st.session_state[chave]:
+            if "uid" not in item:
+                item["uid"] = uuid.uuid4().hex[:8]
+
+
+def _limpar_estado_formulario_proposta(prefixo, chave_itens):
+    if chave_itens in st.session_state:
+        del st.session_state[chave_itens]
+    chaves_remover = [k for k in list(st.session_state.keys()) if str(k).startswith(f"{prefixo}_")]
+    for k in chaves_remover:
+        del st.session_state[k]
+
+
+def _atualizar_valor_servico_item(srv_key, vu_key, precos_servicos):
+    srv_escolhido = st.session_state.get(srv_key)
+    if srv_escolhido in precos_servicos:
+        st.session_state[vu_key] = float(precos_servicos[srv_escolhido])
+
+
+def _persistir_condicoes_pagamento_padrao(widget_key):
+    novo_valor = str(st.session_state.get(widget_key) or "").strip()
+    if novo_valor:
+        salvar_configuracao(CHAVE_CONFIG_CONDICOES_PAGAMENTO, novo_valor)
+
+
+def _fechar_modal_pdf_proposta():
+    st.session_state.pop("proposta_pos_salvar_pdf", None)
+
+
+@st.dialog("📄 Baixar Proposta em PDF", on_dismiss=_fechar_modal_pdf_proposta)
+def _modal_confirmar_download_pdf_proposta():
+    info = st.session_state.get("proposta_pos_salvar_pdf")
+    if not info:
+        st.rerun()
         return
 
-    row = dict(df_p.iloc[0])
-    status_atual = row.get("status_proposta") or "Aguardando Aceite"
-    data_aceite_atual = row.get("data_aceite") or ""
-    token_p = str(row.get("token_aceite") or "").strip()
-    cnpj_fmt = formatar_cnpj_exibicao(row["cnpj"])
-
-    st.markdown('<div id="ancora_editor_proposta"></div>', unsafe_allow_html=True)
-    st.divider()
-    with st.container(border=True):
-        col_t, col_voltar = st.columns([3.5, 1.0])
-        with col_t:
-            st.subheader(f"📄 Proposta #{row['id']} — {row['razao_social']} ({status_atual})")
-        with col_voltar:
-            st.write("")
-            if st.button("Fechar", key="btn_fechar_edicao_prop", use_container_width=True):
-                st.session_state.pop(f"itens_edit_prop_{proposta_id}", None)
-                _resetar_selecao_tabela_propostas()
-                st.rerun()
-
-        if token_p:
-            st.markdown("**Link de Aceite Comercial:**")
-            st.code(f"http://localhost:8501/?proposta={token_p}", language="text")
-
-        if status_atual == "Aprovada":
-            st.info(
-                "Esta proposta está **Aprovada** e não pode ser alterada diretamente. "
-                "Você pode **Cancelar** ou **Duplicar para Nova Proposta**."
-            )
-            c_ap1, c_ap2, _ = st.columns([1.4, 1.8, 1.4])
-            with c_ap1:
-                if st.button(
-                    "🚫 Cancelar Proposta",
-                    key="btn_cancelar_prop_aprovada",
-                    use_container_width=True,
-                    disabled=not (pode_editar or pode_excluir),
-                ):
-                    conn = conectar_db()
-                    conn.execute(
-                        "UPDATE propostas SET status_proposta = 'Cancelada' WHERE id = ?",
-                        (int(proposta_id),)
-                    )
-                    conn.commit()
-                    conn.close()
-                    _resetar_selecao_tabela_propostas()
-                    st.session_state.msg_sucesso_proposta = f"Proposta #{proposta_id} marcada como Cancelada."
-                    st.rerun()
-            with c_ap2:
-                if st.button(
-                    "📋 Duplicar p/ Nova Proposta",
-                    key="btn_duplicar_prop_aprovada",
-                    type="primary",
-                    use_container_width=True,
-                ):
-                    st.session_state.rascunho_duplicada = {
-                        "cliente_id": int(row["cliente_id"]),
-                        "solicitante": row.get("solicitante") or "",
-                        "contatos": row.get("contatos") or "",
-                        "condicoes_pagamento": row.get("condicoes_pagamento") or "",
-                        "observacoes_art": row.get("observacoes_art") or "",
-                        "itens": _extrair_itens_de_linha_db(row),
-                    }
-                    st.session_state.exibir_form_nova_proposta = True
-                    st.session_state.focar_nova_proposta = True
-                    st.session_state.pop("prop_nova_itens", None)
-                    _resetar_selecao_tabela_propostas()
-                    st.session_state.msg_sucesso_proposta = (
-                        f"Dados da proposta aprovada #{proposta_id} carregados para emitir uma nova proposta."
-                    )
-                    st.rerun()
-
-            itens_aprov = _extrair_itens_de_linha_db(row)
-            _exibir_pre_visualizacao(
-                data_fmt=row.get("data_emissao") or "",
-                razao_social=row.get("razao_social") or "",
-                cnpj_fmt=cnpj_fmt,
-                solicitante=row.get("solicitante") or "",
-                contatos=row.get("contatos") or "",
-                itens_validos=itens_aprov,
-                cond_pag=row.get("condicoes_pagamento") or "",
-                obs_art=row.get("observacoes_art") or "",
-                status_proposta=status_atual,
-                data_aceite=data_aceite_atual,
-                chave_expander=f"exp_txt_aprov_{proposta_id}",
-            )
-            return
-
-        if not pode_editar:
-            st.error("Seu perfil não tem permissão para alterar propostas já emitidas.")
-            return
-
-        dt_obj = converter_str_data(row.get("data_emissao")) or date.today()
-        col_dt, col_sol, col_cnt, col_st = st.columns([1.1, 1.6, 1.8, 1.2])
-        with col_dt:
-            dt_emissao = st.date_input("Data da Proposta *", value=dt_obj, key=f"ed_dt_prop_{proposta_id}")
-        with col_sol:
-            solicitante = st.text_input("Solicitante *", value=row.get("solicitante") or "", key=f"ed_sol_prop_{proposta_id}")
-        with col_cnt:
-            contatos = st.text_input("Contatos", value=row.get("contatos") or "", key=f"ed_cnt_prop_{proposta_id}")
-        with col_st:
-            opcoes_st = ["Aguardando Aceite", "Aprovada", "Recusada", "Cancelada"]
-            idx_st = opcoes_st.index(status_atual) if status_atual in opcoes_st else 0
-            novo_status = st.selectbox("Status da Proposta", opcoes_st, index=idx_st, key=f"ed_st_prop_{proposta_id}")
-
-        chave_edit = f"itens_edit_prop_{proposta_id}"
-        _preparar_itens_formulario(chave_edit, itens_iniciais=_extrair_itens_de_linha_db(row))
-        itens_validos, valor_inv = _renderizar_editor_itens(chave_edit, f"ed_item_{proposta_id}")
-
-        v1, v2 = st.columns([1.2, 2.5])
-        with v1:
-            st.metric("Investimento Total (R$)", formatar_moeda(valor_inv))
-        with v2:
-            cond_pag = st.text_input(
-                "Condições de pagamento *",
-                value=row.get("condicoes_pagamento") or "Entrada (50%) + 1x (30 dias) ou 10% de desconto à vista",
-                key=f"ed_cond_prop_{proposta_id}"
-            )
-
-        obs_art = st.text_area(
-            "Observações (Ex: ART / Responsabilidade Técnica)",
-            value=row.get("observacoes_art") or "",
-            height=80,
-            key=f"ed_obs_prop_{proposta_id}"
-        )
-
-        data_fmt = dt_emissao.strftime("%d/%m/%Y")
-        servicos_resumo_txt = "\n".join(
-            [f"- {i['servico']} (Qtd: {i['quantidade']:g} x {formatar_moeda(i['valor_unitario'])})" for i in itens_validos]
-        )
-        data_aceite_previa = (
-            data_aceite_atual or datetime.now().strftime("%d/%m/%Y às %H:%M")
-            if novo_status == "Aprovada" else ""
-        )
-        texto_atualizado = montar_texto_proposta(
-            data_fmt,
-            row["razao_social"],
-            cnpj_fmt,
-            solicitante,
-            contatos,
-            itens_validos,
-            cond_pag,
-            obs_art,
-            status_proposta=novo_status,
-        )
-
-        if st.button("💾 Salvar Alterações da Proposta", type="primary", use_container_width=True, key=f"btn_save_ed_prop_{proposta_id}"):
-            if not solicitante.strip() or not itens_validos:
-                st.error("Preencha o Solicitante e ao menos um serviço.")
-            else:
-                conn = conectar_db()
-                conn.execute("""
-                    UPDATE propostas
-                    SET data_emissao = ?, solicitante = ?, contatos = ?,
-                        servicos = ?, itens_json = ?, valor_investimento = ?,
-                        condicoes_pagamento = ?, observacoes_art = ?,
-                        status_proposta = ?, data_aceite = ?, texto_proposta = ?
-                    WHERE id = ?
-                """, (
-                    data_fmt,
-                    solicitante.strip(),
-                    contatos.strip(),
-                    servicos_resumo_txt,
-                    json.dumps(itens_validos, ensure_ascii=False),
-                    float(valor_inv),
-                    cond_pag.strip(),
-                    obs_art.strip(),
-                    novo_status,
-                    data_aceite_previa,
-                    texto_atualizado,
-                    int(proposta_id),
-                ))
-                conn.commit()
-                conn.close()
-                st.session_state.pop(chave_edit, None)
-                _resetar_selecao_tabela_propostas()
-                st.session_state.msg_sucesso_proposta = f"✅ Proposta #{proposta_id} atualizada com sucesso!"
-                st.rerun()
-
-        _exibir_pre_visualizacao(
-            data_fmt=data_fmt,
-            razao_social=row.get("razao_social") or "",
-            cnpj_fmt=cnpj_fmt,
-            solicitante=solicitante,
-            contatos=contatos,
-            itens_validos=itens_validos,
-            cond_pag=cond_pag,
-            obs_art=obs_art,
-            status_proposta=novo_status,
-            data_aceite=data_aceite_previa,
-            chave_expander=f"exp_txt_edit_{proposta_id}",
-        )
-
-
-def renderizar_tela_propostas():
-    st.markdown(
-        """
-        <style>
-        @media print {
-            section[data-testid="stSidebar"],
-            header[data-testid="stHeader"],
-            div[data-testid="stToolbar"],
-            .no-print-crm {
-                display: none !important;
-            }
-            .block-container {
-                padding: 0 !important;
-                max-width: 100% !important;
-            }
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
+    st.success(info["msg"])
+    st.write(
+        f"Deseja baixar a **Proposta #{info['id']}** "
+        f"(**{info['razao_social'] or 'Cliente'}**) em PDF agora?"
     )
 
-    st.title("📄 Propostas Comerciais")
+    c_sim, c_nao = st.columns([1.4, 1.0])
+    with c_sim:
+        if st.download_button(
+            "📄 Sim, baixar PDF",
+            data=info["pdf_bytes"],
+            file_name=info["file_name"],
+            mime="application/pdf",
+            type="primary",
+            width="stretch",
+            key=f"btn_modal_dl_pdf_{info['id']}",
+        ):
+            _fechar_modal_pdf_proposta()
+            st.rerun()
+    with c_nao:
+        if st.button("Não, agora não", width="stretch", key=f"btn_modal_fechar_pdf_{info['id']}"):
+            _fechar_modal_pdf_proposta()
+            st.rerun()
 
-    perms = _perms_usuario()
-    pode_editar = perms.get("pode_editar", False)
-    pode_excluir = perms.get("pode_excluir", False)
+
+def renderizar_aceite_cliente_por_token(token):
+    st.title("📄 Aceite de Proposta Comercial — SegSerra")
+    token_limpo = str(token or "").strip()
+    if len(token_limpo) < 12 or len(token_limpo) > 128:
+        st.warning("Link de proposta inválido.")
+        return
+
+    conn = conectar_db()
+    row = conn.execute(
+        """
+        SELECT p.id, p.data_emissao, p.solicitante, p.contatos, p.servicos,
+               p.itens_json, p.valor_investimento, p.condicoes_pagamento,
+               p.observacoes_art, p.responsavel_emissao, p.status_proposta,
+               p.data_aceite, p.texto_proposta, c.razao_social, c.cnpj
+        FROM propostas p
+        LEFT JOIN clientes c ON c.id = p.cliente_id
+        WHERE p.token_aceite = ?
+        """,
+        (token_limpo,),
+    ).fetchone()
+
+    if not row:
+        conn.close()
+        st.warning("Link de proposta não encontrado ou inválido.")
+        return
+
+    (
+        pid, dt_em, solic, cont, serv_txt, itens_j, v_inv,
+        cond_pag, obs_art, resp_em, status_p, dt_aceite, txt_prop, razao, cnpj
+    ) = row
+
+    st.markdown(f"**Proposta #{pid}** — **{razao or 'Cliente'}** ({formatar_cnpj(cnpj or '')})")
+    st.markdown(f"**Status atual:** `{status_p}`" + (f" (Aceita em {dt_aceite})" if dt_aceite else ""))
+
+    try:
+        itens_parsed = json.loads(itens_j or "[]")
+    except Exception:
+        itens_parsed = []
+
+    pdf_bytes = gerar_pdf_proposta_bytes(
+        numero_proposta=pid,
+        data_emissao_str=dt_em,
+        razao_social=razao or "",
+        cnpj_fmt=formatar_cnpj(cnpj or ""),
+        solicitante=solic,
+        contatos=cont,
+        itens_lista=itens_parsed,
+        servicos_texto=serv_txt,
+        valor_total=v_inv,
+        condicoes_pagamento=cond_pag,
+        observacoes_art=obs_art,
+        responsavel_emissao=resp_em,
+        status_proposta=status_p,
+    )
+
+    st.download_button(
+        "⬇️ Baixar Proposta em PDF (.pdf)",
+        data=pdf_bytes,
+        file_name=f"proposta_segserra_{pid}.pdf",
+        mime="application/pdf",
+        type="primary",
+    )
+
+    html_cliente = montar_html_proposta(
+        data_emissao_str=dt_em,
+        razao_social=razao or "",
+        cnpj_fmt=formatar_cnpj(cnpj or ""),
+        solicitante=solic,
+        contatos=cont,
+        itens_servico=itens_parsed,
+        condicoes_pag=cond_pag,
+        obs_art=obs_art,
+        status_proposta=status_p,
+        data_aceite=dt_aceite or "",
+        numero_proposta=pid,
+        valor_total_override=v_inv,
+        servicos_texto=serv_txt,
+    )
+    st.iframe(
+        html_cliente,
+        width="stretch",
+        height="content",
+        alt="Documento da proposta comercial SegSerra",
+    )
+
+    if status_p == "Aguardando Aceite":
+        if st.button("✅ Aceito os termos da proposta", type="primary"):
+            hoje_str = date.today().strftime("%d/%m/%Y")
+            conn.execute(
+                "UPDATE propostas SET status_proposta = ?, data_aceite = ? WHERE id = ? AND status_proposta = 'Aguardando Aceite'",
+                ("Aprovada", hoje_str, pid),
+            )
+            conn.commit()
+            st.success("Proposta aprovada com sucesso! Obrigado pela parceria.")
+            st.rerun()
+    elif status_p == "Aprovada":
+        st.success(f"✅ Esta proposta já foi aprovada{f' em {dt_aceite}' if dt_aceite else ''}.")
+    else:
+        st.info(f"Esta proposta encontra-se com status **{status_p}** e não está mais disponível para aceite.")
+    conn.close()
+
+
+def _renderizar_formulario_proposta(
+    df_clientes,
+    servicos_opcoes,
+    precos_servicos=None,
+    pode_editar=True,
+    pode_excluir=False,
+    prop_atual=None,
+):
+    precos_servicos = precos_servicos or {}
+    eh_edicao = prop_atual is not None
+    pid_sel = int(prop_atual["id"]) if eh_edicao else None
+    prefixo = f"prop_ed_{pid_sel}" if eh_edicao else "prop_nova"
+    chave_itens = f"itens_prop_ed_{pid_sel}" if eh_edicao else "itens_proposta_nova"
+
+    rascunho_dup = None
+    if not eh_edicao and st.session_state.get("prop_rascunho_duplicar"):
+        rascunho_dup = st.session_state.pop("prop_rascunho_duplicar")
+        st.session_state[f"{prefixo}_origem_duplicada"] = rascunho_dup.get("origem_id")
+
+    col_voltar, col_titulo = st.columns([1.2, 3.8], vertical_alignment="center")
+    with col_voltar:
+        if st.button("⬅️ Voltar para Listagem", width="stretch", key=f"{prefixo}_btn_voltar"):
+            _limpar_estado_formulario_proposta(prefixo, chave_itens)
+            st.session_state["prop_modo"] = "lista"
+            st.session_state["prop_editar_id_ativo"] = None
+            st.rerun()
+    with col_titulo:
+        if eh_edicao:
+            st.subheader(f"✏️ Proposta #{pid_sel} — {prop_atual.get('razao_social') or 'Cliente'}")
+        else:
+            st.subheader("📝 Emitir Nova Proposta")
+
+    if not eh_edicao and st.session_state.get(f"{prefixo}_origem_duplicada"):
+        st.info(
+            f"Dados carregados a partir da **Proposta #{st.session_state[f'{prefixo}_origem_duplicada']}**. "
+            "Revise os campos desejados e clique em **Salvar Proposta** para gerar a nova proposta."
+        )
+
+    if not eh_edicao and df_clientes.empty:
+        st.warning("Cadastre ao menos um cliente antes de emitir uma proposta.")
+        return
+
+    mapa_clientes = {
+        f"#{int(r['id'])} — {r['razao_social']} ({formatar_cnpj(r['cnpj'])})": dict(r)
+        for _, r in df_clientes.iterrows()
+    }
+
+    cli_key_inicial = next(iter(mapa_clientes.keys()), None)
+    alvo_cli_id = prop_atual.get("cliente_id") if eh_edicao else (rascunho_dup.get("cliente_id") if rascunho_dup else None)
+    if alvo_cli_id is not None:
+        encontrado = None
+        for k_cli, info_cli in mapa_clientes.items():
+            if int(info_cli["id"]) == int(alvo_cli_id):
+                encontrado = k_cli
+                break
+        if encontrado is None and eh_edicao:
+            fallback_label = (
+                f"#{alvo_cli_id or 0} — {prop_atual.get('razao_social') or 'Cliente'} "
+                f"({formatar_cnpj(prop_atual.get('cnpj') or '')})"
+            )
+            mapa_clientes[fallback_label] = {
+                "id": alvo_cli_id,
+                "razao_social": prop_atual.get("razao_social") or "",
+                "cnpj": prop_atual.get("cnpj") or "",
+                "responsavel_pf": prop_atual.get("solicitante") or "",
+                "telefone": "",
+                "email": "",
+            }
+            encontrado = fallback_label
+        if encontrado is not None:
+            cli_key_inicial = encontrado
+
+    opcoes_clientes = list(mapa_clientes.keys())
+    cli_widget_key = f"{prefixo}_cliente"
+    if cli_widget_key not in st.session_state or st.session_state[cli_widget_key] not in opcoes_clientes:
+        st.session_state[cli_widget_key] = cli_key_inicial
+
+    if rascunho_dup:
+        st.session_state[f"{prefixo}_solicitante"] = str(rascunho_dup.get("solicitante") or "")
+        st.session_state[f"{prefixo}_contatos"] = str(rascunho_dup.get("contatos") or "")
+        st.session_state[f"{prefixo}_cliente_anterior"] = st.session_state[cli_widget_key]
+        st.session_state[f"{prefixo}_cond_pag"] = str(rascunho_dup.get("condicoes_pagamento") or "")
+        st.session_state[f"{prefixo}_obs_art"] = str(rascunho_dup.get("observacoes_art") or "")
+        itens_dup = rascunho_dup.get("itens") or []
+        if itens_dup:
+            st.session_state[chave_itens] = [
+                _novo_item_proposta(
+                    it.get("servico") or (servicos_opcoes[0] if servicos_opcoes else "Outros"),
+                    float(it.get("quantidade") or 1.0),
+                    float(it.get("valor_unitario") or 0.0),
+                )
+                for it in itens_dup
+            ]
+
+    if eh_edicao:
+        status_opcoes = list(STATUS_PROPOSTA_OPCOES)
+        st_inicial = str(prop_atual.get("status_proposta") or "Aguardando Aceite")
+        if st_inicial not in status_opcoes:
+            status_opcoes.insert(0, st_inicial)
+        st_widget_key = f"{prefixo}_status"
+        st.session_state.setdefault(st_widget_key, st_inicial)
+
+        c_topo1, c_topo2 = st.columns([2.6, 1.4])
+        with c_topo1:
+            cli_key = st.selectbox(
+                "Cliente",
+                opcoes_clientes,
+                key=cli_widget_key,
+                disabled=not pode_editar,
+            )
+        with c_topo2:
+            status_prop = st.selectbox(
+                "Status da Proposta",
+                status_opcoes,
+                key=st_widget_key,
+                disabled=not pode_editar,
+            )
+    else:
+        cli_key = st.selectbox(
+            "Cliente",
+            opcoes_clientes,
+            key=cli_widget_key,
+            disabled=not pode_editar,
+        )
+        status_prop = "Aguardando Aceite"
+
+    cli_info = mapa_clientes[cli_key]
+    contatos_cliente = " / ".join(
+        [x for x in [cli_info.get("email"), cli_info.get("telefone")] if x]
+    )
+
+    sol_key = f"{prefixo}_solicitante"
+    cont_key = f"{prefixo}_contatos"
+    cli_ant_key = f"{prefixo}_cliente_anterior"
+
+    if cli_ant_key not in st.session_state:
+        if eh_edicao:
+            st.session_state.setdefault(sol_key, str(prop_atual.get("solicitante") or ""))
+            st.session_state.setdefault(cont_key, str(prop_atual.get("contatos") or ""))
+        else:
+            st.session_state.setdefault(sol_key, str(cli_info.get("responsavel_pf") or ""))
+            st.session_state.setdefault(cont_key, contatos_cliente)
+        st.session_state[cli_ant_key] = cli_key
+    elif st.session_state[cli_ant_key] != cli_key:
+        st.session_state[sol_key] = str(cli_info.get("responsavel_pf") or "")
+        st.session_state[cont_key] = contatos_cliente
+        st.session_state[cli_ant_key] = cli_key
+
+    dt_key = f"{prefixo}_data"
+    if dt_key not in st.session_state:
+        if eh_edicao:
+            dt_padrao = converter_str_data(prop_atual.get("data_emissao")) or date.today()
+        else:
+            dt_padrao = date.today()
+        st.session_state[dt_key] = dt_padrao
+
+    c_em1, c_em2, c_em3 = st.columns([1.6, 1.6, 1.0])
+    with c_em1:
+        solicitante_val = st.text_input(
+            "Solicitante / Responsável",
+            key=sol_key,
+            disabled=not pode_editar,
+        )
+    with c_em2:
+        contatos_val = st.text_input(
+            "Contatos",
+            key=cont_key,
+            disabled=not pode_editar,
+        )
+    with c_em3:
+        dt_emissao_val = st.date_input(
+            "Data de Emissão",
+            key=dt_key,
+            format="DD/MM/YYYY",
+            disabled=not pode_editar,
+        )
+
+    st.markdown("**Itens / Serviços da Proposta**")
+
+    if chave_itens not in st.session_state or not st.session_state[chave_itens]:
+        if eh_edicao:
+            try:
+                itens_ini = json.loads(prop_atual.get("itens_json") or "[]")
+            except Exception:
+                itens_ini = []
+            if itens_ini:
+                st.session_state[chave_itens] = [
+                    _novo_item_proposta(
+                        it.get("servico") or (servicos_opcoes[0] if servicos_opcoes else "Outros"),
+                        float(it.get("quantidade") or 1.0),
+                        float(it.get("valor_unitario") or 0.0),
+                    )
+                    for it in itens_ini
+                ]
+            else:
+                st.session_state[chave_itens] = [
+                    _novo_item_proposta(
+                        servicos_opcoes[0] if servicos_opcoes else "Outros",
+                        1.0,
+                        float(prop_atual.get("valor_investimento") or 0.0),
+                    )
+                ]
+        else:
+            srv_padrao = servicos_opcoes[0] if servicos_opcoes else "Outros"
+            st.session_state[chave_itens] = [
+                _novo_item_proposta(srv_padrao, 1.0, float(precos_servicos.get(srv_padrao, 0.0)))
+            ]
+
+    itens_lista = st.session_state[chave_itens]
+    total_valor = 0.0
+    linhas_desc = []
+    itens_calculados = []
+
+    for idx, item in enumerate(itens_lista):
+        if "uid" not in item:
+            item["uid"] = uuid.uuid4().hex[:8]
+        uid = item["uid"]
+
+        opcoes_item = list(servicos_opcoes)
+        if item.get("servico") and item["servico"] not in opcoes_item:
+            opcoes_item.insert(0, item["servico"])
+
+        srv_key = f"{prefixo}_srv_{uid}"
+        qtd_key = f"{prefixo}_qtd_{uid}"
+        vu_key = f"{prefixo}_vu_{uid}"
+        sub_key = f"{prefixo}_sub_{uid}"
+
+        srv_default = item.get("servico") if item.get("servico") in opcoes_item else (opcoes_item[0] if opcoes_item else "Outros")
+        st.session_state.setdefault(srv_key, srv_default)
+        if st.session_state[srv_key] not in opcoes_item:
+            opcoes_item.insert(0, st.session_state[srv_key])
+        st.session_state.setdefault(qtd_key, max(0.5, float(item.get("quantidade") or 1.0)))
+        st.session_state.setdefault(vu_key, max(0.0, float(item.get("valor_unitario") or 0.0)))
+
+        ic1, ic2, ic3, ic4, ic5 = st.columns([2.5, 0.9, 1.2, 1.2, 0.5], vertical_alignment="bottom")
+        with ic1:
+            s_nome = st.selectbox(
+                f"Serviço #{idx + 1}",
+                opcoes_item,
+                key=srv_key,
+                on_change=_atualizar_valor_servico_item,
+                args=(srv_key, vu_key, precos_servicos),
+                disabled=not pode_editar,
+            )
+        with ic2:
+            qtd_val = st.number_input(
+                f"Qtd #{idx + 1}",
+                min_value=0.5,
+                step=1.0,
+                key=qtd_key,
+                disabled=not pode_editar,
+            )
+        with ic3:
+            v_unit_val = st.number_input(
+                f"Valor Unit. #{idx + 1}",
+                min_value=0.0,
+                step=50.0,
+                format="%.2f",
+                key=vu_key,
+                disabled=not pode_editar,
+            )
+
+        sub_val = float(qtd_val) * float(v_unit_val)
+        total_valor += sub_val
+        st.session_state[sub_key] = formatar_moeda(sub_val)
+
+        with ic4:
+            st.text_input("Subtotal", disabled=True, key=sub_key)
+        with ic5:
+            if pode_editar and len(itens_lista) > 1 and st.button("✖", key=f"{prefixo}_rem_{uid}", width="stretch"):
+                itens_lista.pop(idx)
+                for k_rem in (srv_key, qtd_key, vu_key, sub_key):
+                    if k_rem in st.session_state:
+                        del st.session_state[k_rem]
+                st.rerun()
+
+        itens_lista[idx] = {
+            "uid": uid,
+            "servico": s_nome,
+            "quantidade": float(qtd_val),
+            "valor_unitario": float(v_unit_val),
+        }
+        itens_calculados.append(
+            {
+                "servico": s_nome,
+                "quantidade": float(qtd_val),
+                "valor_unitario": float(v_unit_val),
+                "subtotal": sub_val,
+            }
+        )
+        linhas_desc.append(
+            f"- {s_nome} | Qtd: {qtd_val:g} | Unit.: {formatar_moeda(v_unit_val)} | Total: {formatar_moeda(sub_val)}"
+        )
+
+    if pode_editar and st.button("➕ Adicionar Item à Proposta", key=f"{prefixo}_btn_add_item"):
+        srv_novo = servicos_opcoes[0] if servicos_opcoes else "Outros"
+        itens_lista.append(
+            _novo_item_proposta(srv_novo, 1.0, float(precos_servicos.get(srv_novo, 0.0)))
+        )
+        st.rerun()
+
+    st.info(f"**Investimento Total Calculado:** {formatar_moeda(total_valor)}")
+
+    cp_key = f"{prefixo}_cond_pag"
+    art_key = f"{prefixo}_obs_art"
+    if cp_key not in st.session_state:
+        st.session_state[cp_key] = (
+            str(prop_atual.get("condicoes_pagamento") or "")
+            if eh_edicao
+            else obter_configuracao(CHAVE_CONFIG_CONDICOES_PAGAMENTO, CONDICOES_PAGAMENTO_PADRAO_FALLBACK)
+        )
+    if art_key not in st.session_state:
+        st.session_state[art_key] = (
+            str(prop_atual.get("observacoes_art") or "")
+            if eh_edicao
+            else OBSERVACOES_PADRAO_PROPOSTA
+        )
+
+    cond_pag_val = st.text_input(
+        "Condições de Pagamento",
+        key=cp_key,
+        on_change=_persistir_condicoes_pagamento_padrao,
+        args=(cp_key,),
+        disabled=not pode_editar,
+    )
+    obs_art_val = st.text_area(
+        "Observações / ART",
+        key=art_key,
+        height=100,
+        disabled=not pode_editar,
+    )
+
+    dt_em_obj = dt_emissao_val or date.today()
+    dt_em_str = dt_em_obj.strftime("%d/%m/%Y")
+    razao_val = str(cli_info.get("razao_social") or "")
+    cnpj_fmt_val = formatar_cnpj(cli_info.get("cnpj") or "")
+    servicos_texto = (
+        "\n".join(linhas_desc)
+        if linhas_desc
+        else (str(prop_atual.get("servicos") or "") if eh_edicao else "")
+    )
+    resp_emissao = (
+        str(prop_atual.get("responsavel_emissao") or "SegSerra SST")
+        if eh_edicao
+        else (st.session_state.get("nome_usuario") or st.session_state.get("usuario_atual") or "SegSerra SST")
+    )
+
+    texto_proposta = montar_texto_proposta(
+        data_emissao_str=dt_em_str,
+        razao_social=razao_val,
+        cnpj_fmt=cnpj_fmt_val,
+        solicitante=solicitante_val,
+        contatos=contatos_val,
+        servicos=servicos_texto,
+        valor=total_valor,
+        condicoes_pagamento=cond_pag_val,
+        observacoes_art=obs_art_val,
+        responsavel_emissao=resp_emissao,
+    )
+
+    snapshot_atual = (
+        int(cli_info["id"]) if cli_info.get("id") is not None else None,
+        dt_em_str,
+        solicitante_val.strip(),
+        contatos_val.strip(),
+        status_prop,
+        cond_pag_val.strip(),
+        obs_art_val.strip(),
+        tuple(
+            (it["servico"], round(float(it["quantidade"]), 4), round(float(it["valor_unitario"]), 2))
+            for it in itens_calculados
+        ),
+    )
+    snap_key = f"{prefixo}_snapshot_salvo"
+    if eh_edicao:
+        st.session_state.setdefault(snap_key, snapshot_atual)
+        tem_alteracoes_nao_salvas = snapshot_atual != st.session_state[snap_key]
+    else:
+        tem_alteracoes_nao_salvas = True
+
+    pdf_bytes = (
+        gerar_pdf_proposta_bytes(
+            numero_proposta=pid_sel,
+            data_emissao_str=dt_em_str,
+            razao_social=razao_val,
+            cnpj_fmt=cnpj_fmt_val,
+            solicitante=solicitante_val,
+            contatos=contatos_val,
+            itens_lista=itens_calculados,
+            servicos_texto=servicos_texto,
+            valor_total=total_valor,
+            condicoes_pagamento=cond_pag_val,
+            observacoes_art=obs_art_val,
+            responsavel_emissao=resp_emissao,
+            status_proposta=status_prop,
+        )
+        if eh_edicao
+        else b""
+    )
+
+    nome_arq_pdf = f"proposta_{pid_sel}_{limpar_numeros(cnpj_fmt_val) or 'cliente'}.pdf" if eh_edicao else ""
+
+    if eh_edicao:
+        if pode_editar and pode_excluir:
+            col_save, col_pdf, col_dup, col_del = st.columns([1.4, 1.4, 1.1, 0.9])
+        elif pode_editar:
+            col_save, col_pdf, col_dup = st.columns([1.4, 1.4, 1.1])
+            col_del = None
+        elif pode_excluir:
+            col_save = None
+            col_dup = None
+            col_pdf, col_del = st.columns([1.5, 1.0])
+        else:
+            col_save = None
+            col_dup = None
+            col_del = None
+            col_pdf = st.container()
+    else:
+        col_save = st.container()
+        col_pdf = None
+        col_dup = None
+        col_del = None
+
+    if col_save is not None and pode_editar:
+        with col_save:
+            if st.button("💾 Salvar Proposta", type="primary", width="stretch", key=f"{prefixo}_btn_salvar"):
+                conn_s = conectar_db()
+                cur_s = conn_s.cursor()
+                if eh_edicao:
+                    cur_s.execute(
+                        """
+                        UPDATE propostas
+                        SET cliente_id = ?, data_emissao = ?, solicitante = ?, contatos = ?,
+                            servicos = ?, itens_json = ?, valor_investimento = ?,
+                            condicoes_pagamento = ?, observacoes_art = ?,
+                            status_proposta = ?, texto_proposta = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            int(cli_info["id"]) if cli_info.get("id") is not None else prop_atual.get("cliente_id"),
+                            dt_em_str,
+                            solicitante_val.strip(),
+                            contatos_val.strip(),
+                            servicos_texto,
+                            json.dumps(itens_calculados, ensure_ascii=False),
+                            float(total_valor),
+                            cond_pag_val.strip(),
+                            obs_art_val.strip(),
+                            status_prop,
+                            texto_proposta,
+                            pid_sel,
+                        ),
+                    )
+                    prop_id_salvo = pid_sel
+                    msg_ok = f"✅ Proposta #{prop_id_salvo} atualizada com sucesso!"
+                else:
+                    token_novo = secrets.token_urlsafe(32)
+                    cur_s.execute(
+                        """
+                        INSERT INTO propostas (
+                            cliente_id, data_emissao, solicitante, contatos,
+                            servicos, itens_json, valor_investimento,
+                            condicoes_pagamento, observacoes_art,
+                            responsavel_emissao, status_proposta, token_aceite, texto_proposta
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            int(cli_info["id"]),
+                            dt_em_str,
+                            solicitante_val.strip(),
+                            contatos_val.strip(),
+                            servicos_texto,
+                            json.dumps(itens_calculados, ensure_ascii=False),
+                            float(total_valor),
+                            cond_pag_val.strip(),
+                            obs_art_val.strip(),
+                            resp_emissao,
+                            status_prop,
+                            token_novo,
+                            texto_proposta,
+                        ),
+                    )
+                    prop_id_salvo = int(cur_s.lastrowid)
+                    msg_ok = f"✅ Proposta #{prop_id_salvo} salva com sucesso!"
+                conn_s.commit()
+                conn_s.close()
+
+                cond_limpa = cond_pag_val.strip()
+                if cond_limpa and (
+                    not eh_edicao or cond_limpa != str(prop_atual.get("condicoes_pagamento") or "").strip()
+                ):
+                    salvar_configuracao(CHAVE_CONFIG_CONDICOES_PAGAMENTO, cond_limpa)
+
+                pdf_salvo_bytes = gerar_pdf_proposta_bytes(
+                    numero_proposta=prop_id_salvo,
+                    data_emissao_str=dt_em_str,
+                    razao_social=razao_val,
+                    cnpj_fmt=cnpj_fmt_val,
+                    solicitante=solicitante_val.strip(),
+                    contatos=contatos_val.strip(),
+                    itens_lista=itens_calculados,
+                    servicos_texto=servicos_texto,
+                    valor_total=total_valor,
+                    condicoes_pagamento=cond_pag_val.strip(),
+                    observacoes_art=obs_art_val.strip(),
+                    responsavel_emissao=resp_emissao,
+                    status_proposta=status_prop,
+                )
+
+                _limpar_estado_formulario_proposta(prefixo, chave_itens)
+                st.session_state["prop_modo"] = "lista"
+                st.session_state["prop_editar_id_ativo"] = None
+                st.session_state["proposta_pos_salvar_pdf"] = {
+                    "id": prop_id_salvo,
+                    "razao_social": razao_val,
+                    "file_name": f"proposta_{prop_id_salvo}_{limpar_numeros(cnpj_fmt_val) or 'cliente'}.pdf",
+                    "pdf_bytes": pdf_salvo_bytes,
+                    "msg": msg_ok,
+                }
+                st.rerun()
+
+    if col_pdf is not None and eh_edicao:
+        with col_pdf:
+            st.download_button(
+                "📄 Baixar Proposta (.pdf)",
+                data=pdf_bytes,
+                file_name=nome_arq_pdf,
+                mime="application/pdf",
+                width="stretch",
+                disabled=tem_alteracoes_nao_salvas,
+                help="Salve as alterações no sistema antes de baixar o PDF atualizado." if tem_alteracoes_nao_salvas else None,
+                key=f"{prefixo}_btn_dl_pdf",
+            )
+
+    if col_dup is not None and pode_editar and eh_edicao:
+        with col_dup:
+            if st.button("📋 Duplicar", width="stretch", key=f"{prefixo}_btn_duplicar"):
+                _limpar_estado_formulario_proposta("prop_nova", "itens_proposta_nova")
+                st.session_state["prop_rascunho_duplicar"] = {
+                    "origem_id": pid_sel,
+                    "cliente_id": int(cli_info["id"]) if cli_info.get("id") is not None else prop_atual.get("cliente_id"),
+                    "solicitante": solicitante_val.strip(),
+                    "contatos": contatos_val.strip(),
+                    "condicoes_pagamento": cond_pag_val.strip(),
+                    "observacoes_art": obs_art_val.strip(),
+                    "itens": itens_calculados,
+                }
+                _limpar_estado_formulario_proposta(prefixo, chave_itens)
+                st.session_state["prop_modo"] = "nova"
+                st.session_state["prop_editar_id_ativo"] = None
+                st.rerun()
+
+    if col_del is not None and pode_excluir and eh_edicao:
+        with col_del:
+            if st.button("🗑️ Excluir", width="stretch", key=f"{prefixo}_btn_del"):
+                conn_d = conectar_db()
+                conn_d.execute("DELETE FROM propostas WHERE id = ?", (pid_sel,))
+                conn_d.commit()
+                conn_d.close()
+                _limpar_estado_formulario_proposta(prefixo, chave_itens)
+                st.session_state["prop_modo"] = "lista"
+                st.session_state["prop_editar_id_ativo"] = None
+                st.session_state["msg_sucesso_proposta"] = f"🗑️ Proposta #{pid_sel} excluída!"
+                st.rerun()
+
+    st.divider()
+    st.subheader("Pré-visualização da Proposta")
+    html_preview = montar_html_proposta(
+        data_emissao_str=dt_em_str,
+        razao_social=razao_val,
+        cnpj_fmt=cnpj_fmt_val,
+        solicitante=solicitante_val,
+        contatos=contatos_val,
+        itens_servico=itens_calculados,
+        condicoes_pag=cond_pag_val,
+        obs_art=obs_art_val,
+        status_proposta=status_prop,
+        data_aceite=str(prop_atual.get("data_aceite") or "") if eh_edicao else "",
+        numero_proposta=pid_sel if eh_edicao else None,
+        valor_total_override=total_valor,
+        servicos_texto=servicos_texto,
+    )
+    st.iframe(
+        html_preview,
+        width="stretch",
+        height="content",
+        alt="Pré-visualização da proposta comercial no layout padrão SegSerra",
+    )
+
+
+def renderizar_tela_propostas(pode_editar=True, pode_excluir=False):
+    st.title("📑 Emissão e Gestão de Propostas")
 
     if "msg_sucesso_proposta" in st.session_state:
         st.success(st.session_state.msg_sucesso_proposta)
         st.toast(st.session_state.msg_sucesso_proposta)
         del st.session_state.msg_sucesso_proposta
 
-    if "exibir_form_nova_proposta" not in st.session_state:
-        st.session_state.exibir_form_nova_proposta = False
+    if st.session_state.get("proposta_pos_salvar_pdf"):
+        _modal_confirmar_download_pdf_proposta()
 
-    if "proposta_selecionada_id" not in st.session_state:
-        st.session_state.proposta_selecionada_id = None
+    st.session_state.setdefault("prop_modo", "lista")
+    st.session_state.setdefault("prop_editar_id_ativo", None)
 
-    if "tabela_propostas_nonce" not in st.session_state:
-        st.session_state.tabela_propostas_nonce = 0
+    prop_pre_id = st.session_state.get("proposta_pre_selecionada_id")
+    if prop_pre_id is not None:
+        st.session_state["proposta_pre_selecionada_id"] = None
+        pid_pre = int(prop_pre_id)
+        _limpar_estado_formulario_proposta(f"prop_ed_{pid_pre}", f"itens_prop_ed_{pid_pre}")
+        st.session_state["prop_modo"] = "edicao"
+        st.session_state["prop_editar_id_ativo"] = pid_pre
+
+    servicos_cadastrados = obter_servicos_cadastrados(apenas_ativos=False)
+    precos_servicos = {s["nome"]: float(s.get("valor_padrao") or 0.0) for s in servicos_cadastrados}
+    servicos_opcoes = [s["nome"] for s in servicos_cadastrados if s.get("ativo")] or obter_opcoes_servicos_nomes(apenas_ativos=True)
 
     conn = conectar_db()
-    df_clientes = pd.read_sql_query("""
-        SELECT id, cnpj, razao_social, responsavel_pf, telefone, email, valor_estimado
-        FROM clientes
-        ORDER BY razao_social
-    """, conn)
-
-    df_hist_all = pd.read_sql_query("""
-        SELECT p.id as ID, p.cliente_id, p.data_emissao as 'Data', c.razao_social as 'Cliente',
-               p.solicitante as 'Solicitante', p.contatos as 'Contatos',
-               p.servicos as 'Serviços', p.itens_json,
-               p.valor_investimento as 'Investimento (R$)',
-               p.condicoes_pagamento as 'Condições',
-               p.observacoes_art as 'Observações',
-               p.status_proposta as 'Status', p.data_aceite as 'Data do Aceite',
-               p.token_aceite as 'Token'
+    df_clientes = pd.read_sql_query(
+        "SELECT id, cnpj, razao_social, nome_fantasia, responsavel_pf, telefone, email FROM clientes ORDER BY razao_social ASC",
+        conn,
+    )
+    df_propostas = pd.read_sql_query(
+        """
+        SELECT p.*, c.razao_social, c.nome_fantasia, c.cnpj
         FROM propostas p
-        JOIN clientes c ON p.cliente_id = c.id
+        LEFT JOIN clientes c ON c.id = p.cliente_id
         ORDER BY p.id DESC
-    """, conn)
+        """,
+        conn,
+    )
     conn.close()
 
-    with st.container(border=True):
-        col_filtro, col_btn_nova = st.columns([2.8, 1.2])
-        with col_filtro:
-            filtro_status = st.selectbox(
-                "Filtrar propostas emitidas por:",
-                ["Em Aberto (Aguardando Aceite)", "Aceitas (Aprovadas)", "Recusadas", "Canceladas", "Todas"],
-                index=0,
-                key="filtro_status_propostas"
+    if st.session_state["prop_modo"] == "nova" and pode_editar:
+        _renderizar_formulario_proposta(
+            df_clientes=df_clientes,
+            servicos_opcoes=servicos_opcoes,
+            precos_servicos=precos_servicos,
+            pode_editar=pode_editar,
+            pode_excluir=pode_excluir,
+            prop_atual=None,
+        )
+        return
+
+    if st.session_state["prop_modo"] == "edicao" and st.session_state.get("prop_editar_id_ativo") is not None:
+        pid_ativo = int(st.session_state["prop_editar_id_ativo"])
+        df_um = df_propostas[df_propostas["id"] == pid_ativo]
+        if not df_um.empty:
+            _renderizar_formulario_proposta(
+                df_clientes=df_clientes,
+                servicos_opcoes=servicos_opcoes,
+                precos_servicos=precos_servicos,
+                pode_editar=pode_editar,
+                pode_excluir=pode_excluir,
+                prop_atual=dict(df_um.iloc[0]),
             )
-        with col_btn_nova:
-            st.write("")
-            if st.button("➕ Nova Proposta", type="primary", use_container_width=True, key="btn_abrir_nova_prop"):
-                st.session_state.proposta_selecionada_id = None
-                st.session_state.exibir_form_nova_proposta = True
-                st.session_state.focar_nova_proposta = True
+            return
+        st.session_state["prop_modo"] = "lista"
+        st.session_state["prop_editar_id_ativo"] = None
+
+    if pode_editar:
+        col_top_btn, _ = st.columns([1.4, 3.6])
+        with col_top_btn:
+            if st.button("➕ Nova Proposta", type="primary", width="stretch", key="btn_abrir_nova_proposta"):
+                _limpar_estado_formulario_proposta("prop_nova", "itens_proposta_nova")
+                st.session_state["prop_modo"] = "nova"
+                st.session_state["prop_editar_id_ativo"] = None
                 st.rerun()
 
-        if df_hist_all.empty:
-            st.info("Nenhuma proposta emitida até o momento. Clique em 'Nova Proposta' para emitir a primeira.")
-        else:
-            df_work = df_hist_all.copy()
-            df_work["Status"] = df_work["Status"].fillna("Aguardando Aceite")
-
-            if filtro_status == "Em Aberto (Aguardando Aceite)":
-                df_filtrado = df_work[df_work["Status"] == "Aguardando Aceite"]
-            elif filtro_status == "Aceitas (Aprovadas)":
-                df_filtrado = df_work[df_work["Status"] == "Aprovada"]
-            elif filtro_status == "Recusadas":
-                df_filtrado = df_work[df_work["Status"] == "Recusada"]
-            elif filtro_status == "Canceladas":
-                df_filtrado = df_work[df_work["Status"] == "Cancelada"]
-            else:
-                df_filtrado = df_work
-
-            if df_filtrado.empty:
-                st.info(f"Nenhuma proposta encontrada para o filtro: '{filtro_status}'.")
-            else:
-                st.caption("Clique em uma proposta na tabela para abrir a tela de emissão/edição.")
-                df_tab_prop = df_filtrado[[
-                    "ID", "Data", "Cliente", "Solicitante", "Investimento (R$)", "Status", "Data do Aceite"
-                ]].reset_index(drop=True)
-
-                nonce_p = int(st.session_state.get("tabela_propostas_nonce", 0))
-                evento_p = st.dataframe(
-                    df_tab_prop,
-                    use_container_width=True,
-                    hide_index=True,
-                    height=380,
-                    on_select="rerun",
-                    selection_mode="single-row",
-                    key=f"tabela_propostas_emitidas_{nonce_p}"
-                )
-
-                linhas_p = evento_p.selection.rows if (evento_p and evento_p.selection) else []
-                if linhas_p and len(df_tab_prop) > 0:
-                    idx_p = int(linhas_p[0])
-                    if 0 <= idx_p < len(df_tab_prop):
-                        id_tab = int(df_tab_prop.iloc[idx_p]["ID"])
-                        if st.session_state.get("proposta_selecionada_id") != id_tab:
-                            st.session_state.proposta_selecionada_id = id_tab
-                            st.session_state.exibir_form_nova_proposta = False
-                            st.session_state.focar_nova_proposta = True
-
-    if st.session_state.get("proposta_selecionada_id"):
-        _renderizar_tela_edicao_proposta(st.session_state.proposta_selecionada_id, pode_editar, pode_excluir)
-        if st.session_state.get("focar_nova_proposta"):
-            st.session_state.focar_nova_proposta = False
-            _focar_primeiro_campo_nova_proposta()
-        return
-
-    if not st.session_state.exibir_form_nova_proposta:
-        return
-
-    if df_clientes.empty:
-        st.warning("Cadastre pelo menos uma empresa na aba de Clientes antes de emitir propostas.")
-        return
-
-    rascunho_dup = st.session_state.get("rascunho_duplicada")
-    lista_clientes = list(df_clientes.iterrows())
-    idx_cli_padrao = 0
-    if rascunho_dup:
-        for i_pos, (_, r_cli) in enumerate(lista_clientes):
-            if int(r_cli["id"]) == int(rascunho_dup.get("cliente_id", -1)):
-                idx_cli_padrao = i_pos
-                break
-
-    opcoes_cli = {
-        f"{r['razao_social']} | CNPJ: {formatar_cnpj_exibicao(r['cnpj'])}": dict(r)
-        for _, r in df_clientes.iterrows()
-    }
-    chaves_cli = list(opcoes_cli.keys())
-
-    st.markdown('<div id="ancora_editor_proposta"></div>', unsafe_allow_html=True)
     st.divider()
-    with st.container(border=True):
-        col_top_n, col_fechar_n = st.columns([3.5, 1.0])
-        with col_top_n:
-            st.subheader("Nova Proposta Comercial")
-        with col_fechar_n:
-            st.write("")
-            if st.button("Fechar", key="btn_fechar_nova_prop_form", use_container_width=True):
-                st.session_state.exibir_form_nova_proposta = False
-                st.session_state.focar_nova_proposta = False
-                st.rerun()
+    st.subheader("📋 Propostas Emitidas")
 
-        if rascunho_dup:
-            st.info("Iniciando nova proposta com base em proposta aprovada anterior. Revise os dados e clique em **Salvar Proposta**.")
+    if df_propostas.empty:
+        st.info("Nenhuma proposta emitida até o momento.")
+        return
 
-        col_cli, col_dt = st.columns([2.6, 1.2])
-        with col_cli:
-            cli_lbl = st.selectbox("Selecione o Cliente *", chaves_cli, index=idx_cli_padrao, key="nova_prop_cli")
-        cli_row = opcoes_cli[cli_lbl]
-        cid = int(cli_row["id"])
+    st.caption("Clique na caixa de seleção à esquerda de uma proposta na listagem para abrir a tela de emissão/edição.")
 
-        with col_dt:
-            dt_emissao = st.date_input("Data da Proposta *", value=date.today(), key="nova_prop_dt")
-
-        resp_cliente = (cli_row.get("responsavel_pf") or "").strip()
-        contatos_cliente = _montar_contatos_cliente(cli_row)
-
-        if rascunho_dup and st.session_state.get("nova_prop_cliente_sync") != cid:
-            st.session_state.nova_prop_cliente_sync = cid
-            st.session_state.nova_prop_sol = rascunho_dup.get("solicitante") or resp_cliente
-            st.session_state.nova_prop_cnt = rascunho_dup.get("contatos") or contatos_cliente
-        elif st.session_state.get("nova_prop_cliente_sync") != cid:
-            st.session_state.nova_prop_cliente_sync = cid
-            st.session_state.nova_prop_sol = resp_cliente
-            st.session_state.nova_prop_cnt = contatos_cliente
-
-        if "nova_prop_sol" not in st.session_state:
-            st.session_state.nova_prop_sol = resp_cliente
-        if "nova_prop_cnt" not in st.session_state:
-            st.session_state.nova_prop_cnt = contatos_cliente
-
-        cond_ini = (
-            rascunho_dup["condicoes_pagamento"]
-            if (rascunho_dup and rascunho_dup.get("condicoes_pagamento"))
-            else "Entrada (50%) + 1x (30 dias) ou 10% de desconto à vista"
+    f_cli, f_st = st.columns([2.2, 1.4])
+    with f_cli:
+        filtro_cliente = st.text_input(
+            "Filtrar por Nome do Cliente",
+            placeholder="Digite a razão social ou nome fantasia...",
+            key="filtro_cliente_propostas",
         )
-        obs_ini = (
-            rascunho_dup["observacoes_art"]
-            if (rascunho_dup and "observacoes_art" in rascunho_dup)
-            else (
-                "O pagamento da ART (Anotação de Responsabilidade Técnica) será por conta "
-                "do contratante. Estimativa de valor: R$ 150,00 (cento e cinquenta reais)."
-            )
+    with f_st:
+        filtro_status = st.selectbox(
+            "Filtrar por Status",
+            ["Todas"] + STATUS_PROPOSTA_OPCOES,
+            key="filtro_status_propostas",
         )
 
-        c1, c2 = st.columns(2)
-        with c1:
-            solicitante = st.text_input("Solicitante (Responsável do Cliente) *", key="nova_prop_sol")
-        with c2:
-            contatos = st.text_input("Contatos (Responsável / Telefone / E-mail)", key="nova_prop_cnt")
+    df_p_filt = df_propostas.copy()
+    if filtro_cliente and filtro_cliente.strip():
+        termo = filtro_cliente.strip().lower()
+        mascara_cli = df_p_filt["razao_social"].fillna("").astype(str).str.lower().str.contains(termo, regex=False)
+        if "nome_fantasia" in df_p_filt.columns:
+            mascara_cli = mascara_cli | df_p_filt["nome_fantasia"].fillna("").astype(str).str.lower().str.contains(termo, regex=False)
+        df_p_filt = df_p_filt[mascara_cli]
 
-        chave_nova = "prop_nova_itens"
-        if st.session_state.get("prop_nova_ultimo_cliente") != cid and not rascunho_dup:
-            st.session_state.prop_nova_ultimo_cliente = cid
-            st.session_state.pop(chave_nova, None)
-        elif rascunho_dup and chave_nova not in st.session_state:
-            st.session_state.prop_nova_ultimo_cliente = cid
-            _preparar_itens_formulario(chave_nova, itens_iniciais=rascunho_dup.get("itens"))
-        else:
-            st.session_state.prop_nova_ultimo_cliente = cid
+    if filtro_status != "Todas" and "status_proposta" in df_p_filt.columns:
+        df_p_filt = df_p_filt[df_p_filt["status_proposta"] == filtro_status]
 
-        _preparar_itens_formulario(
-            chave_nova,
-            itens_iniciais=rascunho_dup.get("itens") if rascunho_dup else None,
-            valor_padrao=cli_row.get("valor_estimado"),
-        )
-        itens_validos, valor_inv = _renderizar_editor_itens(chave_nova, f"nova_item_{cid}")
+    if df_p_filt.empty:
+        st.warning("Nenhuma proposta encontrada com os filtros selecionados.")
+        return
 
-        v1, v2 = st.columns([1.2, 2.5])
-        with v1:
-            st.metric("Investimento Total (R$)", formatar_moeda(valor_inv))
-        with v2:
-            cond_pag = st.text_input("Condições de pagamento *", value=cond_ini, key="nova_prop_cond")
-
-        obs_art = st.text_area("Observações (Ex: ART / Responsabilidade Técnica)", value=obs_ini, height=80, key="nova_prop_obs")
-
-        atualizar_funil = st.checkbox(
-            "Atualizar cliente para '3. Proposta / Tabela Enviada' e salvar valor total no cadastro",
-            value=True,
-            key="nova_prop_funil"
-        )
-
-        emitente = (
-            st.session_state.get("nome_usuario")
-            or st.session_state.get("usuario_atual")
-            or "Administrador"
-        )
-        data_fmt = dt_emissao.strftime("%d/%m/%Y")
-        cnpj_fmt = formatar_cnpj_exibicao(cli_row["cnpj"])
-        servicos_resumo_txt = "\n".join(
-            [f"- {i['servico']} (Qtd: {i['quantidade']:g} x {formatar_moeda(i['valor_unitario'])})" for i in itens_validos]
-        )
-
-        texto_gerado = montar_texto_proposta(
-            data_fmt,
-            cli_row["razao_social"],
-            cnpj_fmt,
-            solicitante,
-            contatos,
-            itens_validos,
-            cond_pag,
-            obs_art,
-        )
-
-        base_nome = "".join(
-            [ch if ch.isalnum() else "_" for ch in str(cli_row["razao_social"])]
-        ).strip("_")
-        sucesso_data = dt_emissao.strftime("%Y%m%d")
-
-        html_arquivo = montar_html_proposta(
-            data_fmt,
-            cli_row["razao_social"],
-            cnpj_fmt,
-            solicitante,
-            contatos,
-            itens_validos,
-            cond_pag,
-            obs_art,
-            para_impressao_tela=False,
-            exibir_botao_imprimir=True,
-        )
-
-        col_btn_save, col_btn_html, col_btn_txt = st.columns([1.4, 1.3, 1.1])
-        with col_btn_save:
-            if st.button("💾 Salvar Proposta", type="primary", use_container_width=True, key="btn_salvar_nova_prop"):
-                if not solicitante.strip() or not itens_validos:
-                    st.error("Preencha o Solicitante e ao menos um serviço no escopo.")
-                else:
-                    token_novo = uuid.uuid4().hex[:16]
-                    conn = conectar_db()
-                    conn.execute("""
-                        INSERT INTO propostas (
-                            cliente_id, data_emissao, solicitante, contatos,
-                            servicos, itens_json, valor_investimento, condicoes_pagamento,
-                            observacoes_art, responsavel_emissao, status_proposta,
-                            token_aceite, texto_proposta
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """, (
-                        cid,
-                        data_fmt,
-                        solicitante.strip(),
-                        contatos.strip(),
-                        servicos_resumo_txt,
-                        json.dumps(itens_validos, ensure_ascii=False),
-                        float(valor_inv),
-                        cond_pag.strip(),
-                        obs_art.strip(),
-                        emitente,
-                        "Aguardando Aceite",
-                        token_novo,
-                        texto_gerado,
-                    ))
-                    if atualizar_funil:
-                        conn.execute("""
-                            UPDATE clientes
-                            SET etapa_funil = '3. Proposta / Tabela Enviada', valor_estimado = ?
-                            WHERE id = ?
-                        """, (float(valor_inv), cid))
-                    conn.commit()
-                    conn.close()
-                    st.session_state.exibir_form_nova_proposta = False
-                    st.session_state.focar_nova_proposta = False
-                    st.session_state.pop("rascunho_duplicada", None)
-                    st.session_state.pop(chave_nova, None)
-                    _resetar_selecao_tabela_propostas()
-                    st.session_state.msg_sucesso_proposta = (
-                        f"✅ Proposta emitida e salva para '{cli_row['razao_social']}'! Link de aceite gerado."
-                    )
-                    st.rerun()
-
-        with col_btn_html:
-            st.download_button(
-                "🖨️ Baixar p/ Imprimir (HTML/PDF)",
-                data=html_arquivo.encode("utf-8"),
-                file_name=f"Proposta_{base_nome}_{sucesso_data}.html",
-                mime="text/html",
-                use_container_width=True,
-                key="dl_nova_prop_html"
-            )
-
-        with col_btn_txt:
-            st.download_button(
-                "⬇️ Baixar (.txt)",
-                data=texto_gerado.encode("utf-8"),
-                file_name=f"Proposta_{base_nome}_{sucesso_data}.txt",
-                mime="text/plain",
-                use_container_width=True,
-                key="dl_nova_prop_txt"
-            )
-
-    _exibir_pre_visualizacao(
-        data_fmt=data_fmt,
-        razao_social=cli_row["razao_social"],
-        cnpj_fmt=cnpj_fmt,
-        solicitante=solicitante,
-        contatos=contatos,
-        itens_validos=itens_validos,
-        cond_pag=cond_pag,
-        obs_art=obs_art,
-        status_proposta="Aguardando Aceite",
-        chave_expander="exp_txt_nova_prop",
+    df_p_filt = df_p_filt.reset_index(drop=True)
+    df_p_tab = df_p_filt.copy()
+    df_p_tab["Valor"] = df_p_tab["valor_investimento"].apply(formatar_moeda)
+    df_tabela_pronta = df_p_tab[
+        ["id", "data_emissao", "razao_social", "solicitante", "Valor", "status_proposta"]
+    ].rename(
+        columns={
+            "id": "ID",
+            "data_emissao": "Emissão",
+            "razao_social": "Cliente",
+            "solicitante": "Solicitante",
+            "status_proposta": "Status",
+        }
     )
 
-    if st.session_state.get("focar_nova_proposta"):
-        st.session_state.focar_nova_proposta = False
-        _focar_primeiro_campo_nova_proposta()
+    evento = st.dataframe(
+        df_tabela_pronta,
+        width="stretch",
+        hide_index=True,
+        on_select="rerun",
+        selection_mode="single-row",
+        key="tabela_propostas_selecao",
+        alt="Listagem de propostas comerciais emitidas",
+    )
+    linhas_sel = getattr(getattr(evento, "selection", None), "rows", []) or []
+    if linhas_sel:
+        idx_linha = linhas_sel[0]
+        if 0 <= idx_linha < len(df_p_filt):
+            pid_escolhido = int(df_p_filt.iloc[idx_linha]["id"])
+            _limpar_estado_formulario_proposta(f"prop_ed_{pid_escolhido}", f"itens_prop_ed_{pid_escolhido}")
+            st.session_state["prop_modo"] = "edicao"
+            st.session_state["prop_editar_id_ativo"] = pid_escolhido
+            st.rerun()

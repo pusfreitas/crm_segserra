@@ -3,11 +3,19 @@ import pandas as pd
 from datetime import datetime, time, timedelta, date
 from database import (
     conectar_db,
+    obter_colunas_tabela,
     CATEGORIAS_CLIENTE,
     STATUS_CLIENTE,
     obter_permissoes_perfil
 )
-from utils import formatar_cep, converter_str_data, converter_str_hora
+from utils import (
+    limpar_numeros,
+    formatar_cep,
+    formatar_cpf,
+    formatar_telefone,
+    converter_str_data,
+    converter_str_hora,
+)
 
 
 def _perms_usuario_atual():
@@ -78,12 +86,20 @@ def modal_editar_cliente(cliente_id):
             st_atual = st_raw if st_raw in STATUS_CLIENTE else "Ativo"
             novo_status = st.selectbox("Status *", STATUS_CLIENTE, index=STATUS_CLIENTE.index(st_atual))
 
-        r1, r2, r3 = st.columns([1.8, 1.4, 1.5])
+        r1, r2, r3, r4 = st.columns([1.6, 1.2, 1.3, 1.5])
         with r1:
             novo_resp = st.text_input("Responsável (PF) *", value=cliente_sel["responsavel_pf"] or "")
         with r2:
-            novo_tel = st.text_input("Telefone / WhatsApp", value=cliente_sel["telefone"] or "")
+            cpf_ini = cliente_sel["cpf_responsavel"] if "cpf_responsavel" in cliente_sel else ""
+            novo_cpf_resp = st.text_input(
+                "CPF Responsável",
+                value=formatar_cpf(cpf_ini or "")[:14],
+                max_chars=14,
+                placeholder="000.000.000-00",
+            )
         with r3:
+            novo_tel = st.text_input("Telefone / WhatsApp", value=formatar_telefone(cliente_sel["telefone"] or ""))
+        with r4:
             novo_email = st.text_input("E-mail", value=cliente_sel["email"] or "")
 
         st.markdown("##### 🏭 CNAEs Vinculados à Empresa")
@@ -109,24 +125,32 @@ def modal_editar_cliente(cliente_id):
         with e7:
             nova_uf = st.text_input("UF", value=cliente_sel["uf"] or "", max_chars=2)
 
+        obs_ini = cliente_sel["observacoes"] if "observacoes" in cliente_sel else ""
+        novas_obs = st.text_area(
+            "Observações",
+            value=str(obs_ini or "")[:1000],
+            max_chars=1000,
+            height=85,
+        )
+
         col_alt, col_exc, col_fechar = st.columns([1.4, 1.2, 1.0])
         with col_alt:
             btn_alterar = st.form_submit_button(
                 "💾 Salvar Alterações",
-                use_container_width=True,
+                width="stretch",
                 type="primary",
                 disabled=not pode_editar
             )
         with col_exc:
             btn_excluir = st.form_submit_button(
                 "🗑️ Excluir Cadastro",
-                use_container_width=True,
+                width="stretch",
                 disabled=not pode_excluir
             )
         with col_fechar:
             btn_fechar = st.form_submit_button(
                 "Fechar",
-                use_container_width=True
+                width="stretch"
             )
 
         if btn_fechar:
@@ -134,25 +158,32 @@ def modal_editar_cliente(cliente_id):
             st.rerun()
 
         if btn_alterar:
+            cpf_limpo_m = limpar_numeros(novo_cpf_resp)
             if not pode_editar:
                 st.error("Seu perfil não tem permissão para alterar cadastros.")
+            elif novo_cpf_resp.strip() and len(cpf_limpo_m) != 11:
+                st.error("CPF do Responsável inválido. Informe os 11 dígitos no formato 000.000.000-00.")
             elif not nova_razao.strip() or not novo_resp.strip():
                 st.error("Os campos 'Razão Social' e 'Responsável (PF)' são obrigatórios.")
             else:
                 conn = conectar_db()
+                cols_cli = obter_colunas_tabela(conn, "clientes")
+                if "observacoes" not in cols_cli:
+                    conn.execute("ALTER TABLE clientes ADD COLUMN observacoes TEXT DEFAULT ''")
                 conn.execute("""
                     UPDATE clientes 
-                    SET razao_social=?, nome_fantasia=?, responsavel_pf=?, 
+                    SET razao_social=?, nome_fantasia=?, responsavel_pf=?, cpf_responsavel=?,
                         telefone=?, email=?, cep=?, logradouro=?, numero=?, complemento=?, 
                         bairro=?, cidade=?, uf=?, categoria=?, status_cliente=?,
-                        cnae_principal=?, cnaes_secundarios=?
+                        cnae_principal=?, cnaes_secundarios=?, observacoes=?
                     WHERE id=?
                 """, (
                     nova_razao.strip(), novo_fantasia.strip(), novo_resp.strip(),
-                    novo_tel.strip(), novo_email.strip(), formatar_cep(novo_cep), novo_log.strip(),
+                    formatar_cpf(cpf_limpo_m)[:14] if cpf_limpo_m else "",
+                    formatar_telefone(novo_tel)[:16], novo_email.strip(), formatar_cep(novo_cep), novo_log.strip(),
                     novo_num.strip(), novo_comp.strip(), novo_bairro.strip(), nova_cidade.strip(),
                     nova_uf.strip().upper(), nova_categoria, novo_status,
-                    novo_cnae_prin.strip(), novos_cnaes_sec.strip(),
+                    novo_cnae_prin.strip(), novos_cnaes_sec.strip(), novas_obs.strip()[:1000],
                     int(cliente_sel["id"])
                 ))
                 conn.commit()

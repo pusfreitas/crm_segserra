@@ -69,8 +69,8 @@ def renderizar_alerta_dia_topo():
                     st.success("🟢 Nenhum follow-up atrasado!")
             with c3:
                 st.write("")
-                if st.button("📅 Abrir Agenda Completa", key="btn_ir_agenda_topo", type="primary", use_container_width=True):
-                    st.session_state.menu_pagina = "5. Agenda & Follow-ups"
+                if st.button("📅 Abrir Agenda Completa", key="btn_ir_agenda_topo", type="primary", width="stretch"):
+                    st.session_state["navegar_para_pendente"] = "Agenda & Follow-ups"
                     st.rerun()
 
 def renderizar_tela_agenda():

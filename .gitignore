@@ -2,7 +2,13 @@
 build/
 dist/
 __pycache__/
+*.pyc
 *.spec
 ultima_pesquisa.txt
 *.xlsx
-.streamlit/
+*.xls
+*.db
+*.db-journal
+.env
+backup_restauro/
+.streamlit/secrets.toml

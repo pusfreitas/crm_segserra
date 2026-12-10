@@ -1,6 +1,40 @@
+import os
+import re
+import hmac
 import json
 import sqlite3
 import hashlib
+import secrets
+
+try:
+    import psycopg
+except Exception:
+    psycopg = None
+
+ERROS_INTEGRIDADE = (sqlite3.IntegrityError,) + (
+    (psycopg.errors.IntegrityError,) if psycopg is not None else ()
+)
+
+PBKDF2_ITERACOES = 600_000
+_TABELAS_PERMITIDAS = {
+    "usuarios",
+    "permissoes_perfil",
+    "servicos",
+    "clientes",
+    "atividades",
+    "propostas",
+    "checklists_visita",
+    "configuracoes_sistema",
+    "login_tentativas",
+}
+_TABELAS_COM_ID = {
+    "usuarios",
+    "servicos",
+    "clientes",
+    "atividades",
+    "propostas",
+    "checklists_visita",
+}
 
 ETAPAS_FUNIL = [
     "1. Prospecção / Lead",
@@ -33,6 +67,7 @@ PERMISSOES_PADRAO_POR_PERFIL = {
         "telas": [
             "Dashboard",
             "Clientes (Consulta e Cadastro)",
+            "Catálogo de Serviços",
             "Funil de Vendas (Pipeline)",
             "Lançar Atividades",
             "Agenda & Follow-ups",
@@ -47,6 +82,7 @@ PERMISSOES_PADRAO_POR_PERFIL = {
         "telas": [
             "Dashboard",
             "Clientes (Consulta e Cadastro)",
+            "Catálogo de Serviços",
             "Funil de Vendas (Pipeline)",
             "Lançar Atividades",
             "Agenda & Follow-ups",
@@ -59,6 +95,7 @@ PERMISSOES_PADRAO_POR_PERFIL = {
         "telas": [
             "Dashboard",
             "Clientes (Consulta e Cadastro)",
+            "Catálogo de Serviços",
             "Lançar Atividades",
             "Agenda & Follow-ups",
             "Checklist Visita Técnica"
@@ -131,13 +168,249 @@ ITENS_CHECKLIST_SST = [
 
 
 def gerar_hash_senha(senha):
-    return hashlib.sha256(str(senha).encode("utf-8")).hexdigest()
+    """Gera hash seguro PBKDF2-HMAC-SHA256 com salt aleatório único."""
+    salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac(
+        "sha256",
+        str(senha).encode("utf-8"),
+        salt.encode("utf-8"),
+        PBKDF2_ITERACOES,
+    ).hex()
+    return f"pbkdf2_sha256${PBKDF2_ITERACOES}${salt}${dk}"
+
+
+def hash_senha_eh_legado(hash_armazenado):
+    return not str(hash_armazenado or "").startswith("pbkdf2_sha256$")
+
+
+def verificar_senha(senha_digitada, hash_armazenado):
+    """Valida senha contra PBKDF2-HMAC-SHA256 ou hash SHA-256 legado em tempo constante."""
+    h = str(hash_armazenado or "")
+    if not h:
+        return False
+    if h.startswith("pbkdf2_sha256$"):
+        partes = h.split("$")
+        if len(partes) != 4:
+            return False
+        _, iter_str, salt, dk_salvo = partes
+        try:
+            iters = int(iter_str)
+        except ValueError:
+            return False
+        dk_calc = hashlib.pbkdf2_hmac(
+            "sha256",
+            str(senha_digitada).encode("utf-8"),
+            salt.encode("utf-8"),
+            iters,
+        ).hex()
+        return hmac.compare_digest(dk_calc, dk_salvo)
+    # Compatibilidade transitória com hashes SHA-256 legados
+    legacy_calc = hashlib.sha256(str(senha_digitada).encode("utf-8")).hexdigest()
+    return hmac.compare_digest(legacy_calc, h)
+
+
+def validar_forca_senha(senha):
+    """Exige mínimo de 8 caracteres contendo ao menos uma letra e um número."""
+    s = str(senha or "")
+    if len(s) < 8:
+        return False, "A senha deve ter pelo menos 8 caracteres."
+    if not any(ch.isalpha() for ch in s) or not any(ch.isdigit() for ch in s):
+        return False, "A senha deve conter letras e números."
+    return True, ""
+
+
+def obter_url_postgres():
+    """Retorna a URL PostgreSQL via variável de ambiente DATABASE_URL ou st.secrets['database']['url']."""
+    env_url = (os.environ.get("DATABASE_URL") or "").strip()
+    if env_url:
+        return env_url
+    try:
+        import streamlit as st
+
+        if "database" in st.secrets and "url" in st.secrets["database"]:
+            return str(st.secrets["database"]["url"]).strip()
+        if "DATABASE_URL" in st.secrets:
+            return str(st.secrets["DATABASE_URL"]).strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _obter_senha_admin_inicial():
+    env_pwd = (os.environ.get("CRM_ADMIN_INITIAL_PASSWORD") or "").strip()
+    if env_pwd:
+        return env_pwd, False
+    try:
+        import streamlit as st
+
+        if "admin" in st.secrets and "initial_password" in st.secrets["admin"]:
+            pwd = str(st.secrets["admin"]["initial_password"]).strip()
+            if pwd:
+                return pwd, False
+    except Exception:
+        pass
+    # Fallback local de desenvolvimento: exige troca obrigatória no primeiro login
+    return "1234", True
+
+
+def usando_postgres():
+    return bool(obter_url_postgres())
+
+
+def _substituir_placeholders_pg(sql):
+    """Converte placeholders '?' do SQLite para '%s' do psycopg sem alterar literais entre aspas simples."""
+    saida = []
+    em_aspas = False
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch == "'":
+            saida.append(ch)
+            if em_aspas and i + 1 < n and sql[i + 1] == "'":
+                saida.append("'")
+                i += 2
+                continue
+            em_aspas = not em_aspas
+        elif ch == "?" and not em_aspas:
+            saida.append("%s")
+        elif ch == "%" and not em_aspas:
+            saida.append("%%")
+        else:
+            saida.append(ch)
+        i += 1
+    return "".join(saida)
+
+
+def _adaptar_sql_para_postgres(sql):
+    s = sql.strip()
+    s = re.sub(
+        r"INTEGER\s+PRIMARY\s+KEY\s+AUTOINCREMENT",
+        "SERIAL PRIMARY KEY",
+        s,
+        flags=re.IGNORECASE,
+    )
+    tinha_or_ignore = bool(re.search(r"INSERT\s+OR\s+IGNORE\s+INTO", s, flags=re.IGNORECASE))
+    if tinha_or_ignore:
+        s = re.sub(r"INSERT\s+OR\s+IGNORE\s+INTO", "INSERT INTO", s, flags=re.IGNORECASE)
+        if "ON CONFLICT" not in s.upper():
+            s = s.rstrip(";") + " ON CONFLICT DO NOTHING"
+    s = _substituir_placeholders_pg(s)
+    return s
+
+
+class _PostgresCursorWrapper:
+    def __init__(self, inner_cursor):
+        self._inner = inner_cursor
+        self.lastrowid = None
+
+    @property
+    def description(self):
+        return self._inner.description
+
+    @property
+    def rowcount(self):
+        return self._inner.rowcount
+
+    def execute(self, sql, params=None):
+        sql_strip = str(sql or "").strip()
+        if sql_strip.upper().startswith("PRAGMA "):
+            return self
+        sql_pg = _adaptar_sql_para_postgres(sql_strip)
+        m_ins = re.match(r"INSERT\s+INTO\s+([a-zA-Z_][a-zA-Z0-9_]*)", sql_pg, flags=re.IGNORECASE)
+        adicionar_returning = (
+            m_ins is not None
+            and m_ins.group(1).lower() in _TABELAS_COM_ID
+            and "RETURNING" not in sql_pg.upper()
+            and "ON CONFLICT" not in sql_pg.upper()
+        )
+        if adicionar_returning:
+            sql_pg = sql_pg.rstrip(";") + " RETURNING id"
+
+        if params is None:
+            self._inner.execute(sql_pg)
+        else:
+            self._inner.execute(sql_pg, tuple(params) if not isinstance(params, dict) else params)
+
+        if adicionar_returning:
+            row = self._inner.fetchone()
+            self.lastrowid = int(row[0]) if row and row[0] is not None else None
+        return self
+
+    def executemany(self, sql, seq_of_params):
+        sql_pg = _adaptar_sql_para_postgres(str(sql or ""))
+        self._inner.executemany(sql_pg, seq_of_params)
+        return self
+
+    def fetchone(self):
+        return self._inner.fetchone()
+
+    def fetchall(self):
+        return self._inner.fetchall()
+
+    def fetchmany(self, size=None):
+        if size is None:
+            return self._inner.fetchmany()
+        return self._inner.fetchmany(size)
+
+    def close(self):
+        self._inner.close()
+
+    def __iter__(self):
+        return iter(self._inner)
+
+
+class _PostgresConnectionWrapper:
+    eh_postgres = True
+
+    def __init__(self, inner_conn):
+        self._inner = inner_conn
+
+    def cursor(self):
+        return _PostgresCursorWrapper(self._inner.cursor())
+
+    def execute(self, sql, params=None):
+        cur = self.cursor()
+        cur.execute(sql, params)
+        return cur
+
+    def commit(self):
+        self._inner.commit()
+
+    def rollback(self):
+        self._inner.rollback()
+
+    def close(self):
+        self._inner.close()
 
 
 def conectar_db():
+    url_pg = obter_url_postgres()
+    if url_pg:
+        if psycopg is None:
+            raise RuntimeError("Driver 'psycopg' não instalado para conexão PostgreSQL.")
+        conn_pg = psycopg.connect(url_pg, autocommit=False)
+        return _PostgresConnectionWrapper(conn_pg)
     conn = sqlite3.connect("crm_sistema.db")
     conn.execute("PRAGMA foreign_keys = 1")
     return conn
+
+
+def obter_colunas_tabela(conn, tabela):
+    nome_tbl = str(tabela or "").strip().lower()
+    if nome_tbl not in _TABELAS_PERMITIDAS:
+        raise ValueError(f"Tabela não autorizada: {tabela}")
+    if getattr(conn, "eh_postgres", False):
+        rows = conn.execute(
+            """
+            SELECT column_name
+            FROM information_schema.columns
+            WHERE table_schema = 'public' AND table_name = ?
+            """,
+            (nome_tbl,),
+        ).fetchall()
+        return [r[0] for r in rows]
+    return [col[1] for col in conn.execute(f"PRAGMA table_info({nome_tbl})").fetchall()]
 
 
 def _popular_permissoes_padrao(cursor):
@@ -152,6 +425,56 @@ def _popular_permissoes_padrao(cursor):
             1 if cfg["pode_editar"] else 0,
             1 if cfg["pode_excluir"] else 0
         ))
+
+
+def _popular_servicos_padrao(cursor):
+    for nome_serv in OPCOES_SERVICOS:
+        cursor.execute("""
+            INSERT OR IGNORE INTO servicos (nome, descricao, valor_padrao, ativo)
+            VALUES (?, ?, 0.0, 1)
+        """, (nome_serv, "Serviço padrão SegSerra SST"))
+
+
+def obter_servicos_cadastrados(apenas_ativos=False):
+    conn = conectar_db()
+    cursor = conn.cursor()
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS servicos (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            nome TEXT UNIQUE NOT NULL,
+            descricao TEXT DEFAULT '',
+            valor_padrao REAL DEFAULT 0.0,
+            ativo INTEGER DEFAULT 1
+        )
+    """)
+    _popular_servicos_padrao(cursor)
+    conn.commit()
+
+    if apenas_ativos:
+        rows = cursor.execute(
+            "SELECT id, nome, descricao, valor_padrao, ativo FROM servicos WHERE ativo = 1 ORDER BY id ASC"
+        ).fetchall()
+    else:
+        rows = cursor.execute(
+            "SELECT id, nome, descricao, valor_padrao, ativo FROM servicos ORDER BY id ASC"
+        ).fetchall()
+    conn.close()
+    return [
+        {
+            "id": r[0],
+            "nome": r[1],
+            "descricao": r[2] or "",
+            "valor_padrao": float(r[3] or 0.0),
+            "ativo": bool(r[4]),
+        }
+        for r in rows
+    ]
+
+
+def obter_opcoes_servicos_nomes(apenas_ativos=True):
+    servicos = obter_servicos_cadastrados(apenas_ativos=apenas_ativos)
+    nomes = [s["nome"] for s in servicos if s.get("nome")]
+    return nomes if nomes else list(OPCOES_SERVICOS)
 
 
 def obter_permissoes_perfil(perfil):
@@ -206,7 +529,20 @@ def inicializar_db():
             nome_completo TEXT NOT NULL,
             senha_hash TEXT NOT NULL,
             perfil TEXT DEFAULT 'Comercial / Atendimento',
-            ativo INTEGER DEFAULT 1
+            ativo INTEGER DEFAULT 1,
+            precisa_trocar_senha INTEGER DEFAULT 0
+        )
+    """)
+
+    colunas_usuarios = obter_colunas_tabela(conn, "usuarios")
+    if "precisa_trocar_senha" not in colunas_usuarios:
+        cursor.execute("ALTER TABLE usuarios ADD COLUMN precisa_trocar_senha INTEGER DEFAULT 0")
+
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS login_tentativas (
+            usuario TEXT PRIMARY KEY,
+            tentativas INTEGER DEFAULT 0,
+            bloqueado_ate TEXT DEFAULT ''
         )
     """)
 
@@ -220,13 +556,26 @@ def inicializar_db():
     """)
     _popular_permissoes_padrao(cursor)
 
-    # Garante que exista pelo menos o usuário admin padrão (admin / 1234)
+    # Tabela de Serviços (Catálogo cadastrável/editável)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS servicos (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            nome TEXT UNIQUE NOT NULL,
+            descricao TEXT DEFAULT '',
+            valor_padrao REAL DEFAULT 0.0,
+            ativo INTEGER DEFAULT 1
+        )
+    """)
+    _popular_servicos_padrao(cursor)
+
+    # Garante que exista pelo menos o usuário admin inicial
     qtd_usuarios = cursor.execute("SELECT COUNT(*) FROM usuarios").fetchone()[0]
     if qtd_usuarios == 0:
+        senha_ini, forcar_troca = _obter_senha_admin_inicial()
         cursor.execute("""
-            INSERT INTO usuarios (usuario, nome_completo, senha_hash, perfil, ativo)
-            VALUES (?, ?, ?, ?, 1)
-        """, ("admin", "Administrador Geral", gerar_hash_senha("1234"), "Administrador"))
+            INSERT INTO usuarios (usuario, nome_completo, senha_hash, perfil, ativo, precisa_trocar_senha)
+            VALUES (?, ?, ?, ?, 1, ?)
+        """, ("admin", "Administrador Geral", gerar_hash_senha(senha_ini), "Administrador", 1 if forcar_troca else 0))
 
     # 2. Tabela de Clientes
     cursor.execute("""
@@ -253,11 +602,12 @@ def inicializar_db():
             etapa_funil TEXT DEFAULT '1. Prospecção / Lead',
             valor_estimado REAL DEFAULT 0.0,
             servico_interesse TEXT DEFAULT '',
-            proximo_contato TEXT DEFAULT ''
+            proximo_contato TEXT DEFAULT '',
+            observacoes TEXT DEFAULT ''
         )
     """)
 
-    colunas_clientes = [col[1] for col in cursor.execute("PRAGMA table_info(clientes)").fetchall()]
+    colunas_clientes = obter_colunas_tabela(conn, "clientes")
     for col in ["cep", "logradouro", "numero", "complemento", "bairro", "cidade", "uf"]:
         if col not in colunas_clientes:
             cursor.execute(f"ALTER TABLE clientes ADD COLUMN {col} TEXT DEFAULT ''")
@@ -278,6 +628,8 @@ def inicializar_db():
         cursor.execute("ALTER TABLE clientes ADD COLUMN servico_interesse TEXT DEFAULT ''")
     if "proximo_contato" not in colunas_clientes:
         cursor.execute("ALTER TABLE clientes ADD COLUMN proximo_contato TEXT DEFAULT ''")
+    if "observacoes" not in colunas_clientes:
+        cursor.execute("ALTER TABLE clientes ADD COLUMN observacoes TEXT DEFAULT ''")
 
     # 3. Tabela de Atividades (Movimentações)
     cursor.execute("""
@@ -296,7 +648,7 @@ def inicializar_db():
         )
     """)
 
-    colunas_ativ = [col[1] for col in cursor.execute("PRAGMA table_info(atividades)").fetchall()]
+    colunas_ativ = obter_colunas_tabela(conn, "atividades")
     for col in ["hora_inicio", "hora_fim", "tempo_total", "atendente"]:
         if col not in colunas_ativ:
             cursor.execute(f"ALTER TABLE atividades ADD COLUMN {col} TEXT DEFAULT 'Administrador'")
@@ -322,7 +674,7 @@ def inicializar_db():
         )
     """)
 
-    colunas_prop = [col[1] for col in cursor.execute("PRAGMA table_info(propostas)").fetchall()]
+    colunas_prop = obter_colunas_tabela(conn, "propostas")
     if "itens_json" not in colunas_prop:
         cursor.execute("ALTER TABLE propostas ADD COLUMN itens_json TEXT DEFAULT '[]'")
     if "status_proposta" not in colunas_prop:
@@ -351,7 +703,7 @@ def inicializar_db():
         )
     """)
 
-    colunas_chk = [col[1] for col in cursor.execute("PRAGMA table_info(checklists_visita)").fetchall()]
+    colunas_chk = obter_colunas_tabela(conn, "checklists_visita")
     if "hora_inicio" not in colunas_chk:
         cursor.execute("ALTER TABLE checklists_visita ADD COLUMN hora_inicio TEXT DEFAULT ''")
     if "hora_fim" not in colunas_chk:
@@ -361,5 +713,54 @@ def inicializar_db():
     if "obs_grupos_json" not in colunas_chk:
         cursor.execute("ALTER TABLE checklists_visita ADD COLUMN obs_grupos_json TEXT DEFAULT '{}'")
 
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS configuracoes_sistema (
+            chave TEXT PRIMARY KEY,
+            valor TEXT NOT NULL
+        )
+    """)
+
+    conn.commit()
+    conn.close()
+
+
+def obter_configuracao(chave, padrao=""):
+    conn = conectar_db()
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS configuracoes_sistema (
+            chave TEXT PRIMARY KEY,
+            valor TEXT NOT NULL
+        )
+        """
+    )
+    row = conn.execute(
+        "SELECT valor FROM configuracoes_sistema WHERE chave = ?",
+        (str(chave),),
+    ).fetchone()
+    conn.close()
+    if row and row[0] is not None:
+        return str(row[0])
+    return padrao
+
+
+def salvar_configuracao(chave, valor):
+    conn = conectar_db()
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS configuracoes_sistema (
+            chave TEXT PRIMARY KEY,
+            valor TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO configuracoes_sistema (chave, valor)
+        VALUES (?, ?)
+        ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor
+        """,
+        (str(chave), str(valor)),
+    )
     conn.commit()
     conn.close()

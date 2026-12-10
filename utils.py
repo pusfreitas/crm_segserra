@@ -1,8 +1,16 @@
 import os
+import io
 import re
+import html
+import base64
 import requests
 from datetime import datetime, time, date
 import streamlit as st
+
+try:
+    from PIL import Image
+except Exception:
+    Image = None
 
 
 def limpar_numeros(texto):
@@ -16,6 +24,32 @@ def formatar_cep(cep):
     if len(nums) == 8:
         return f"{nums[:5]}-{nums[5:]}"
     return str(cep or "").strip()
+
+
+def formatar_cnpj(cnpj):
+    """Formata CNPJ com 14 dígitos para 00.000.000/0000-00."""
+    nums = limpar_numeros(cnpj)
+    if len(nums) == 14:
+        return f"{nums[:2]}.{nums[2:5]}.{nums[5:8]}/{nums[8:12]}-{nums[12:]}"
+    return str(cnpj or "").strip()
+
+
+def formatar_cpf(cpf):
+    """Formata CPF com 11 dígitos para 000.000.000-00."""
+    nums = limpar_numeros(cpf)
+    if len(nums) == 11:
+        return f"{nums[:3]}.{nums[3:6]}.{nums[6:9]}-{nums[9:]}"
+    return str(cpf or "").strip()
+
+
+def formatar_telefone(telefone):
+    """Formata telefone com 11 dígitos como (99)99999-9999 ou 10 dígitos como (99)9999-9999."""
+    nums = limpar_numeros(telefone)
+    if len(nums) == 11:
+        return f"({nums[:2]}){nums[2:7]}-{nums[7:]}"
+    if len(nums) == 10:
+        return f"({nums[:2]}){nums[2:6]}-{nums[6:]}"
+    return str(telefone or "").strip()
 
 
 def formatar_moeda(valor):
@@ -91,7 +125,6 @@ def consultar_cep_api(cep):
         "Accept": "application/json"
     }
 
-    # 1. ViaCEP
     try:
         resp = requests.get(f"https://viacep.com.br/ws/{cep_limpo}/json/", headers=headers, timeout=6)
         if resp.status_code == 200:
@@ -108,7 +141,6 @@ def consultar_cep_api(cep):
     except Exception:
         pass
 
-    # 2. BrasilAPI CEP (fallback)
     try:
         resp_b = requests.get(f"https://brasilapi.com.br/api/cep/v1/{cep_limpo}", headers=headers, timeout=6)
         if resp_b.status_code == 200:
@@ -139,7 +171,6 @@ def consultar_cnpj_api(cnpj):
         "Accept": "application/json"
     }
 
-    # 1. BrasilAPI
     try:
         response = requests.get(
             f"https://brasilapi.com.br/api/cnpj/v1/{cnpj_limpo}",
@@ -153,7 +184,6 @@ def consultar_cnpj_api(cnpj):
     except Exception:
         pass
 
-    # 2. MinhaReceita (fallback)
     url_minha_receita = f"https://minhareceita.org/{cnpj_limpo}"
     try:
         resp_alt = requests.get(url_minha_receita, headers=headers_padrao, timeout=10)
@@ -240,25 +270,13 @@ def aplicar_identidade_visual(menu_fixo=True):
     if menu_fixo:
         css_sidebar_fixo = """
             section[data-testid="stSidebar"] {
-                position: fixed !important;
-                top: 0 !important;
-                left: 0 !important;
-                height: 100vh !important;
                 min-width: 260px !important;
                 max-width: 260px !important;
                 transform: none !important;
-                z-index: 999 !important;
-            }
-            section[data-testid="stSidebar"] > div:first-child {
-                height: 100vh !important;
-                overflow-y: auto !important;
             }
             button[data-testid="stSidebarCollapseButton"],
             button[data-testid="collapsedControl"] {
                 display: none !important;
-            }
-            .block-container {
-                margin-left: 260px !important;
             }
         """
 
@@ -313,25 +331,67 @@ def aplicar_identidade_visual(menu_fixo=True):
 
         section[data-testid="stSidebar"] {{
             background-color: #0d2b30 !important;
-            border-right: 3px solid #2dd2cd;
+            border-right: 2px solid rgba(45, 210, 205, 0.45);
         }}
 
-        section[data-testid="stSidebar"] * {{
-            color: #f1f5f9 !important;
+        .st-key-nav_menu_crm button {{
+            justify-content: flex-start !important;
+            text-align: left !important;
+            padding: 0.48rem 0.78rem !important;
+            border-radius: 9px !important;
+            font-size: 0.90rem !important;
+            transition: background-color 0.16s ease, transform 0.12s ease !important;
         }}
 
-        section[data-testid="stSidebar"] .stRadio > div > label {{
-            border-color: rgba(45, 210, 205, 0.25) !important;
-            background-color: rgba(255, 255, 255, 0.08) !important;
-            border: 1px solid rgba(45, 210, 205, 0.4) !important;
+        .st-key-nav_menu_crm button > div,
+        .st-key-nav_menu_crm button > div > span {{
+            justify-content: flex-start !important;
+            text-align: left !important;
+        }}
+
+        .st-key-nav_menu_crm button[kind="tertiary"] {{
+            color: #d8eef0 !important;
+            background-color: transparent !important;
+            font-weight: 500 !important;
+        }}
+
+        .st-key-nav_menu_crm button[kind="tertiary"]:hover {{
+            background-color: rgba(45, 210, 205, 0.14) !important;
             color: #ffffff !important;
-            border-radius: 8px !important;
         }}
 
-        section[data-testid="stSidebar"] .stRadio > div > label[data-checked="true"] {{
-            background-color: #2dd2cd !important;
-            color: #06373a !important;
+        .st-key-nav_menu_crm button[kind="primary"] {{
+            background: linear-gradient(135deg, #2dd2cd 0%, #19bfb9 100%) !important;
+            color: #063236 !important;
             font-weight: 700 !important;
+            box-shadow: 0 3px 10px rgba(45, 210, 205, 0.28) !important;
+        }}
+
+        .st-key-nav_menu_crm button[kind="primary"] * {{
+            color: #063236 !important;
+        }}
+
+        .st-key-btn_sair_crm button {{
+            background-color: rgba(255, 255, 255, 0.06) !important;
+            color: #fecaca !important;
+            border: 1px solid rgba(248, 113, 113, 0.45) !important;
+            border-radius: 9px !important;
+            font-weight: 600 !important;
+            transition: all 0.16s ease !important;
+        }}
+
+        .st-key-btn_sair_crm button * {{
+            color: #fecaca !important;
+        }}
+
+        .st-key-btn_sair_crm button:hover {{
+            background-color: rgba(239, 68, 68, 0.22) !important;
+            border-color: rgba(248, 113, 113, 0.85) !important;
+            color: #ffffff !important;
+        }}
+
+        .st-key-btn_sair_crm button:hover * {{
+            color: #ffffff !important;
         }}
 
         {css_sidebar_fixo}
@@ -339,15 +399,45 @@ def aplicar_identidade_visual(menu_fixo=True):
     """, unsafe_allow_html=True)
 
 
+def _carregar_logo_recortada_b64():
+    caminho = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.png")
+    if not os.path.exists(caminho):
+        return None
+    if Image is not None:
+        try:
+            with Image.open(caminho) as im_raw:
+                im = im_raw.convert("RGBA")
+                bbox = im.getbbox()
+                if bbox:
+                    im = im.crop(bbox)
+                buf = io.BytesIO()
+                im.save(buf, format="PNG")
+                return base64.b64encode(buf.getvalue()).decode("utf-8")
+        except Exception:
+            pass
+    with open(caminho, "rb") as f:
+        return base64.b64encode(f.read()).decode("utf-8")
+
+
 def renderizar_logo_segserra(centralizado=True, tema_escuro=False):
-    """Exibe o arquivo logo.png (se existir na pasta) ou renderiza a logo oficial da SegSerra em SVG."""
-    if os.path.exists("logo.png"):
-        if centralizado:
-            c1, c2, c3 = st.columns([1, 2, 1])
-            with c2:
-                st.image("logo.png", use_container_width=True)
-        else:
-            st.image("logo.png", use_container_width=True)
+    """Exibe o arquivo logo.png recortado (se existir na pasta) ou renderiza a logo oficial da SegSerra em SVG."""
+    b64_logo = _carregar_logo_recortada_b64()
+    if b64_logo:
+        alinhamento = "center" if centralizado else "flex-start"
+        cor_sub = "#99f6e4" if tema_escuro else "#64748b"
+        altura = "68px" if tema_escuro else "88px"
+        st.html(
+            f"""
+            <div style="display:flex;flex-direction:column;align-items:{alinhamento};padding:2px 0 4px 0;">
+                <img src="data:image/png;base64,{b64_logo}" alt="SegSerra"
+                     style="height:{altura};width:auto;display:block;" />
+                <span style="font-family:'Inter',sans-serif;font-size:10px;color:{cor_sub};
+                             letter-spacing:1.3px;text-transform:uppercase;margin-top:6px;font-weight:600;">
+                    Gestão Comercial &amp; SST
+                </span>
+            </div>
+            """
+        )
         return
 
     cor_titulo = "#ffffff" if tema_escuro else "#1e293b"

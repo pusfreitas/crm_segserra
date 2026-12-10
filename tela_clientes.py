@@ -1,535 +1,834 @@
-import math
-import sqlite3
+from datetime import date
 import pandas as pd
 import streamlit as st
-from database import conectar_db, CATEGORIAS_CLIENTE, STATUS_CLIENTE
+from database import (
+    conectar_db,
+    obter_colunas_tabela,
+    ERROS_INTEGRIDADE,
+    CATEGORIAS_CLIENTE,
+    STATUS_CLIENTE,
+    ETAPAS_FUNIL,
+    obter_opcoes_servicos_nomes,
+)
 from utils import (
     limpar_numeros,
     formatar_cep,
-    consultar_cep_api,
+    formatar_cnpj,
+    formatar_cpf,
+    formatar_telefone,
+    formatar_moeda,
     validar_cnpj_algoritmo,
-    consultar_cnpj_api,
     formatar_cnaes_api,
+    consultar_cep_api,
+    consultar_cnpj_api,
+    converter_str_data,
+    avaliar_status_followup,
 )
-from componentes import modal_editar_cliente
-
-CAMPOS_CADASTRO = [
-    "input_cnpj_api",
-    "fld_cnpj",
-    "fld_razao",
-    "fld_fantasia",
-    "fld_categoria",
-    "fld_status",
-    "fld_resp",
-    "fld_tel",
-    "fld_email",
-    "fld_cep",
-    "fld_log",
-    "fld_num",
-    "fld_comp",
-    "fld_bairro",
-    "fld_cidade",
-    "fld_uf",
-    "fld_cnae_prin",
-    "fld_cnaes_sec",
-]
 
 
-def _extrair_responsaveis_qsa(dados_api):
-    """Extrai nomes do quadro societário separando múltiplos nomes por ' / '."""
-    if not isinstance(dados_api, dict):
-        return ""
-    qsa = dados_api.get("qsa")
-    if not isinstance(qsa, list):
-        return ""
-
-    nomes = []
-    for socio in qsa:
-        if isinstance(socio, dict):
-            nome = (
-                socio.get("nome_socio")
-                or socio.get("nome")
-                or socio.get("nome_representante")
-                or ""
-            ).strip()
-            if nome and nome not in nomes:
-                nomes.append(nome)
-        elif isinstance(socio, str) and socio.strip():
-            nome_str = socio.strip()
-            if nome_str not in nomes:
-                nomes.append(nome_str)
-
-    return " / ".join(nomes)
+def _label_com_limite(titulo, limite):
+    """Monta o rótulo exibindo o limite máximo de caracteres ao lado do nome do campo."""
+    return f"{titulo} (máx. {limite} caracteres)"
 
 
-def _extrair_email_api(dados_api):
-    """Extrai o e-mail retornado pela consulta de CNPJ quando disponível."""
-    if not isinstance(dados_api, dict):
-        return ""
-    for chave in ("email", "correio_eletronico", "contato_email"):
-        val = dados_api.get(chave)
-        if isinstance(val, str) and val.strip() and val.strip().lower() != "none":
-            return val.strip()
-    return ""
+def _garantir_coluna_observacoes(conn):
+    colunas = obter_colunas_tabela(conn, "clientes")
+    if "observacoes" not in colunas:
+        conn.execute("ALTER TABLE clientes ADD COLUMN observacoes TEXT DEFAULT ''")
+        conn.commit()
 
 
-def _garantir_estado_clientes():
-    if "clientes_subtela" not in st.session_state:
-        st.session_state.clientes_subtela = "consulta"
-    if "limpar_form_pendente" not in st.session_state:
-        st.session_state.limpar_form_pendente = False
-    if "cep_aplicar_pendente" not in st.session_state:
-        st.session_state.cep_aplicar_pendente = None
-    if "ultimo_cnpj_consultado" not in st.session_state:
-        st.session_state.ultimo_cnpj_consultado = ""
-    if "tabela_clientes_nonce" not in st.session_state:
-        st.session_state.tabela_clientes_nonce = 0
-
-    padroes = {
-        "input_cnpj_api": "",
-        "fld_cnpj": "",
-        "fld_razao": "",
-        "fld_fantasia": "",
-        "fld_categoria": CATEGORIAS_CLIENTE[0],
-        "fld_status": "Ativo",
-        "fld_resp": "",
-        "fld_tel": "",
-        "fld_email": "",
-        "fld_cep": "",
-        "fld_log": "",
-        "fld_num": "",
-        "fld_comp": "",
-        "fld_bairro": "",
-        "fld_cidade": "",
-        "fld_uf": "",
-        "fld_cnae_prin": "",
-        "fld_cnaes_sec": "",
-        "cad_aviso_cep": "",
-    }
-    for chave, valor in padroes.items():
-        if chave not in st.session_state:
-            st.session_state[chave] = valor
+def _limpar_campos_cadastro_cliente():
+    chaves_form = [
+        "cli_consulta_cnpj",
+        "cli_cnpj",
+        "cli_razao_social",
+        "cli_nome_fantasia",
+        "cli_responsavel",
+        "cli_cpf_resp",
+        "cli_telefone",
+        "cli_email",
+        "cli_cep",
+        "cli_logradouro",
+        "cli_numero",
+        "cli_complemento",
+        "cli_bairro",
+        "cli_cidade",
+        "cli_uf",
+        "cli_cnae_prin",
+        "cli_cnaes_sec",
+        "cli_observacoes",
+        "_msg_consulta_cnpj_cli",
+        "_ultimo_cnpj_consultado",
+    ]
+    for chave in chaves_form:
+        if chave in st.session_state:
+            del st.session_state[chave]
 
 
-def _aplicar_limpeza_campos_agora():
-    """Roda sempre ANTES de instanciar os widgets de cadastro."""
-    for chave in CAMPOS_CADASTRO:
-        if chave == "fld_categoria":
-            st.session_state[chave] = CATEGORIAS_CLIENTE[0]
-        elif chave == "fld_status":
-            st.session_state[chave] = "Ativo"
-        else:
-            st.session_state[chave] = ""
-    st.session_state.cad_aviso_cep = ""
-    st.session_state.ultimo_cnpj_consultado = ""
-    st.session_state.cep_aplicar_pendente = None
-    st.session_state.limpar_form_pendente = False
-
-
-def _aplicar_cep_pendente_agora():
-    """Roda sempre ANTES de instanciar os widgets de endereço."""
-    dados_cep = st.session_state.get("cep_aplicar_pendente")
-    st.session_state.cep_aplicar_pendente = None
-    if not isinstance(dados_cep, dict):
+def _executar_consulta_cnpj_cadastro(cnpj_raw):
+    cnpj_limpo = limpar_numeros(cnpj_raw)
+    cnpj_fmt = formatar_cnpj(cnpj_limpo)[:18] if cnpj_limpo else ""
+    st.session_state["cli_consulta_cnpj"] = cnpj_fmt
+    if len(cnpj_limpo) != 14:
+        st.session_state["_msg_consulta_cnpj_cli"] = ("error", "Informe os 14 dígitos do CNPJ para consultar.")
         return
-
-    if dados_cep.get("cep"):
-        st.session_state.fld_cep = dados_cep["cep"]
-    if dados_cep.get("logradouro"):
-        st.session_state.fld_log = dados_cep["logradouro"]
-    if dados_cep.get("complemento") and not (st.session_state.get("fld_comp") or "").strip():
-        st.session_state.fld_comp = dados_cep["complemento"]
-    if dados_cep.get("bairro"):
-        st.session_state.fld_bairro = dados_cep["bairro"]
-    if dados_cep.get("cidade"):
-        st.session_state.fld_cidade = dados_cep["cidade"]
-    if dados_cep.get("uf"):
-        st.session_state.fld_uf = dados_cep["uf"]
+    dados_cnpj, erro_cnpj = consultar_cnpj_api(cnpj_fmt)
+    if dados_cnpj:
+        _preencher_campos_com_api(dados_cnpj, cnpj_fmt)
+        st.session_state["_ultimo_cnpj_consultado"] = cnpj_limpo
+        st.session_state["_msg_consulta_cnpj_cli"] = ("success", "Dados do CNPJ carregados nos campos abaixo!")
+    else:
+        st.session_state["_msg_consulta_cnpj_cli"] = ("error", erro_cnpj or "Não foi possível consultar o CNPJ.")
 
 
-def _executar_consulta_cnpj(cnpj_bruto, forcar=False):
-    cnpj_limpo = limpar_numeros(cnpj_bruto)
-    if not cnpj_limpo:
-        return
+def _ao_alterar_cnpj_consulta():
+    valor_raw = st.session_state.get("cli_consulta_cnpj", "")
+    cnpj_limpo = limpar_numeros(valor_raw)
+    if len(cnpj_limpo) == 14:
+        st.session_state["cli_consulta_cnpj"] = formatar_cnpj(cnpj_limpo)[:18]
+        _executar_consulta_cnpj_cadastro(cnpj_limpo)
+    elif cnpj_limpo:
+        st.session_state["cli_consulta_cnpj"] = formatar_cnpj(cnpj_limpo)[:18]
 
-    if not forcar and cnpj_limpo == st.session_state.get("ultimo_cnpj_consultado"):
-        return
 
-    st.session_state.fld_cnpj = cnpj_limpo
-    if not validar_cnpj_algoritmo(cnpj_limpo):
-        st.session_state.msg_alerta_cnpj = "CNPJ inválido. Verifique os 14 dígitos informados."
-        return
+def _preencher_campos_com_api(dados_api, cnpj_informado):
+    cnpj_fmt = formatar_cnpj(cnpj_informado)
+    razao = (dados_api.get("razao_social") or "").strip()[:160]
+    fantasia = (dados_api.get("nome_fantasia") or razao).strip()[:140]
+    telefone_fmt = formatar_telefone(dados_api.get("ddd_telefone_1") or "")[:16]
+    email = (dados_api.get("email") or "").strip()[:120]
+    cep_fmt = formatar_cep(dados_api.get("cep") or "")[:9]
 
-    with st.spinner("Consultando dados da empresa..."):
-        dados_api, erro_api = consultar_cnpj_api(cnpj_limpo)
+    tipo_log = (dados_api.get("descricao_tipo_de_logradouro") or "").strip()
+    log_raw = (dados_api.get("logradouro") or "").strip()
+    logradouro = (
+        f"{tipo_log} {log_raw}".strip()[:160]
+        if tipo_log and not log_raw.lower().startswith(tipo_log.lower())
+        else log_raw[:160]
+    )
+    numero = str(dados_api.get("numero") or "").strip()[:20]
+    complemento = str(dados_api.get("complemento") or "").strip()[:100]
+    bairro = str(dados_api.get("bairro") or "").strip()[:100]
+    cidade = str(dados_api.get("municipio") or "").strip()[:100]
+    uf = str(dados_api.get("uf") or "RS").strip().upper()[:2]
 
-    if erro_api:
-        st.session_state.msg_alerta_cnpj = erro_api
-        return
+    cnae_prin, cnaes_sec = formatar_cnaes_api(dados_api)
 
-    if dados_api:
-        st.session_state.ultimo_cnpj_consultado = cnpj_limpo
-        st.session_state.fld_cnpj = cnpj_limpo
-        st.session_state.fld_razao = (dados_api.get("razao_social") or "").strip()
-        st.session_state.fld_fantasia = (dados_api.get("nome_fantasia") or "").strip()
+    responsavel_sugerido = ""
+    qsa = dados_api.get("qsa") or []
+    if isinstance(qsa, list) and len(qsa) > 0 and isinstance(qsa[0], dict):
+        responsavel_sugerido = (qsa[0].get("nome_socio") or "").strip()[:100]
 
-        responsaveis_qsa = _extrair_responsaveis_qsa(dados_api)
-        if responsaveis_qsa:
-            st.session_state.fld_resp = responsaveis_qsa
+    st.session_state["cli_cnpj"] = cnpj_fmt
+    st.session_state["cli_razao_social"] = razao
+    st.session_state["cli_nome_fantasia"] = fantasia
+    if telefone_fmt:
+        st.session_state["cli_telefone"] = telefone_fmt
+    if email:
+        st.session_state["cli_email"] = email
+    if cep_fmt:
+        st.session_state["cli_cep"] = cep_fmt
+    if logradouro:
+        st.session_state["cli_logradouro"] = logradouro
+    if numero:
+        st.session_state["cli_numero"] = numero
+    if complemento:
+        st.session_state["cli_complemento"] = complemento
+    if bairro:
+        st.session_state["cli_bairro"] = bairro
+    if cidade:
+        st.session_state["cli_cidade"] = cidade
+    if uf:
+        st.session_state["cli_uf"] = uf
+    if responsavel_sugerido and not st.session_state.get("cli_responsavel"):
+        st.session_state["cli_responsavel"] = responsavel_sugerido
 
-        ddd_tel = limpar_numeros(dados_api.get("ddd_telefone_1") or "")
-        st.session_state.fld_tel = ddd_tel if ddd_tel else ""
+    st.session_state["cli_cnae_prin"] = cnae_prin[:220]
+    st.session_state["cli_cnaes_sec"] = cnaes_sec[:1000]
 
-        email_api = _extrair_email_api(dados_api)
-        st.session_state.fld_email = email_api
 
-        st.session_state.fld_cep = formatar_cep(dados_api.get("cep") or "")
-        tipo_log = (dados_api.get("descricao_tipo_de_logradouro") or "").strip()
-        log_api = (dados_api.get("logradouro") or "").strip()
-        st.session_state.fld_log = f"{tipo_log} {log_api}".strip()
-        st.session_state.fld_num = (str(dados_api.get("numero") or "")).strip()
-        st.session_state.fld_comp = (dados_api.get("complemento") or "").strip()
-        st.session_state.fld_bairro = (dados_api.get("bairro") or "").strip()
-        st.session_state.fld_cidade = (dados_api.get("municipio") or "").strip()
-        st.session_state.fld_uf = (dados_api.get("uf") or "").strip().upper()
-        cnae_p, cnae_s = formatar_cnaes_api(dados_api)
-        st.session_state.fld_cnae_prin = cnae_p
-        st.session_state.fld_cnaes_sec = cnae_s
-        st.session_state.cad_aviso_cep = ""
+def _renderizar_tela_edicao_cliente(cli_atual, opcoes_servicos, pode_excluir=False):
+    """Exibe a tela completa de edição/exclusão do cadastro do cliente selecionado."""
+    cid_atual = int(cli_atual["id"])
 
-        if email_api:
-            st.session_state.msg_sucesso_cadastro = "Dados carregados pelo CNPJ (incluindo e-mail e quadro societário). Confira e salve."
-        else:
-            st.session_state.msg_sucesso_cadastro = (
-                "Dados carregados pelo CNPJ. Observação: a API pública não retornou e-mail para este CNPJ; "
-                "se necessário, preencha manualmente."
+    col_voltar, col_titulo = st.columns([1.2, 3.8])
+    with col_voltar:
+        if st.button("⬅️ Voltar para Listagem", use_container_width=True, key=f"btn_voltar_lista_{cid_atual}"):
+            st.session_state["cli_editar_id_ativo"] = None
+            st.rerun()
+    with col_titulo:
+        st.subheader(f"✏️ Editar / Excluir Cadastro — #{cid_atual} {cli_atual.get('razao_social') or ''}")
+
+    st.caption("Altere qualquer informação do cadastro abaixo e clique em Salvar Alterações, ou exclua o registro.")
+
+    # Consulta rápida de CEP dentro da edição
+    with st.expander("📍 Atualizar endereço por CEP", expanded=False):
+        c_cep1, c_cep2 = st.columns([1.5, 1.0])
+        with c_cep1:
+            cep_ed_busca = st.text_input(
+                _label_com_limite("CEP para consulta", 9),
+                value=formatar_cep(cli_atual.get("cep") or ""),
+                max_chars=9,
+                placeholder="00000-000",
+                key=f"ed_busca_cep_{cid_atual}",
+            )
+        with c_cep2:
+            st.write("")
+            if st.button("🔎 Buscar CEP", use_container_width=True, key=f"btn_ed_cep_{cid_atual}"):
+                dados_cep, erro_cep = consultar_cep_api(cep_ed_busca)
+                if dados_cep:
+                    st.session_state[f"ed_cep_preenchido_{cid_atual}"] = dados_cep
+                    st.success("Endereço localizado! Confira os campos abaixo e salve.")
+                    st.rerun()
+                else:
+                    st.warning(erro_cep or "CEP não localizado.")
+
+    dados_cep_override = st.session_state.get(f"ed_cep_preenchido_{cid_atual}") or {}
+
+    opcoes_ed_serv = list(opcoes_servicos)
+    serv_atual = str(cli_atual.get("servico_interesse") or "")
+    if serv_atual and serv_atual not in opcoes_ed_serv:
+        opcoes_ed_serv.insert(0, serv_atual)
+
+    with st.form(f"form_editar_cliente_{cid_atual}"):
+        l1_c1, l1_c2, l1_c3 = st.columns([1.4, 2.2, 1.8])
+        with l1_c1:
+            ed_cnpj = st.text_input(
+                _label_com_limite("CNPJ *", 18),
+                value=formatar_cnpj(cli_atual.get("cnpj") or ""),
+                max_chars=18,
+            )
+        with l1_c2:
+            ed_razao = st.text_input(
+                _label_com_limite("Razão Social *", 160),
+                value=str(cli_atual.get("razao_social") or "")[:160],
+                max_chars=160,
+            )
+        with l1_c3:
+            ed_fantasia = st.text_input(
+                _label_com_limite("Nome Fantasia", 140),
+                value=str(cli_atual.get("nome_fantasia") or "")[:140],
+                max_chars=140,
             )
 
+        l2_c1, l2_c2, l2_c3, l2_c4 = st.columns([1.8, 1.3, 1.4, 1.6])
+        with l2_c1:
+            ed_resp = st.text_input(
+                _label_com_limite("Responsável *", 100),
+                value=str(cli_atual.get("responsavel_pf") or "")[:100],
+                max_chars=100,
+            )
+        with l2_c2:
+            ed_cpf_resp = st.text_input(
+                _label_com_limite("CPF Responsável", 14),
+                value=formatar_cpf(cli_atual.get("cpf_responsavel") or "")[:14],
+                max_chars=14,
+                placeholder="000.000.000-00",
+            )
+        with l2_c3:
+            ed_tel = st.text_input(
+                _label_com_limite("Telefone", 16),
+                value=formatar_telefone(cli_atual.get("telefone") or "")[:16],
+                max_chars=16,
+            )
+        with l2_c4:
+            ed_email = st.text_input(
+                _label_com_limite("E-mail", 120),
+                value=str(cli_atual.get("email") or "")[:120],
+                max_chars=120,
+            )
 
-def _ao_pressionar_enter_cnpj():
-    _executar_consulta_cnpj(st.session_state.get("input_cnpj_api", ""), forcar=False)
+        l3_c1, l3_c2, l3_c3, l3_c4 = st.columns([1.2, 1.3, 1.3, 1.2])
+        idx_cat = CATEGORIAS_CLIENTE.index(cli_atual["categoria"]) if cli_atual.get("categoria") in CATEGORIAS_CLIENTE else 0
+        idx_st = STATUS_CLIENTE.index(cli_atual["status_cliente"]) if cli_atual.get("status_cliente") in STATUS_CLIENTE else 0
+        idx_et = ETAPAS_FUNIL.index(cli_atual["etapa_funil"]) if cli_atual.get("etapa_funil") in ETAPAS_FUNIL else 0
+
+        with l3_c1:
+            ed_cat = st.selectbox("Categoria *", CATEGORIAS_CLIENTE, index=idx_cat)
+        with l3_c2:
+            ed_status = st.selectbox("Status *", STATUS_CLIENTE, index=idx_st)
+        with l3_c3:
+            ed_etapa = st.selectbox("Etapa do Funil", ETAPAS_FUNIL, index=idx_et)
+        with l3_c4:
+            ed_valor = st.number_input(
+                "Valor Estimado (R$)",
+                min_value=0.0,
+                value=float(cli_atual.get("valor_estimado") or 0.0),
+                step=100.0,
+                format="%.2f",
+            )
+
+        l4_c1, l4_c2 = st.columns([2.0, 1.2])
+        with l4_c1:
+            idx_serv = opcoes_ed_serv.index(serv_atual) if serv_atual in opcoes_ed_serv else 0
+            ed_serv = st.selectbox("Serviço de Interesse", opcoes_ed_serv, index=idx_serv)
+        with l4_c2:
+            dt_prox_ini = converter_str_data(cli_atual.get("proximo_contato") or "") or date.today()
+            ed_prox_dt = st.date_input("Próximo Contato", value=dt_prox_ini)
+
+        l5_c1, l5_c2, l5_c3, l5_c4 = st.columns([1.1, 2.4, 0.9, 1.4])
+        with l5_c1:
+            ed_cep = st.text_input(
+                _label_com_limite("CEP", 9),
+                value=formatar_cep(dados_cep_override.get("cep") or cli_atual.get("cep") or "")[:9],
+                max_chars=9,
+            )
+        with l5_c2:
+            ed_logradouro = st.text_input(
+                _label_com_limite("Logradouro", 160),
+                value=str(dados_cep_override.get("logradouro") or cli_atual.get("logradouro") or "")[:160],
+                max_chars=160,
+            )
+        with l5_c3:
+            ed_numero = st.text_input(
+                _label_com_limite("Número", 20),
+                value=str(cli_atual.get("numero") or "")[:20],
+                max_chars=20,
+            )
+        with l5_c4:
+            ed_complemento = st.text_input(
+                _label_com_limite("Complemento", 100),
+                value=str(dados_cep_override.get("complemento") or cli_atual.get("complemento") or "")[:100],
+                max_chars=100,
+            )
+
+        l6_c1, l6_c2, l6_c3 = st.columns([1.8, 1.8, 0.8])
+        with l6_c1:
+            ed_bairro = st.text_input(
+                _label_com_limite("Bairro", 100),
+                value=str(dados_cep_override.get("bairro") or cli_atual.get("bairro") or "")[:100],
+                max_chars=100,
+            )
+        with l6_c2:
+            ed_cidade = st.text_input(
+                _label_com_limite("Cidade", 100),
+                value=str(dados_cep_override.get("cidade") or cli_atual.get("cidade") or "")[:100],
+                max_chars=100,
+            )
+        with l6_c3:
+            ed_uf = st.text_input(
+                _label_com_limite("UF", 2),
+                value=str(dados_cep_override.get("uf") or cli_atual.get("uf") or "")[:2],
+                max_chars=2,
+            )
+
+        ed_cnae_prin = st.text_input(
+            _label_com_limite("CNAE Principal", 220),
+            value=str(cli_atual.get("cnae_principal") or "")[:220],
+            max_chars=220,
+        )
+        ed_cnaes_sec = st.text_area(
+            _label_com_limite("CNAEs Secundários", 1000),
+            value=str(cli_atual.get("cnaes_secundarios") or "")[:1000],
+            max_chars=1000,
+            height=80,
+        )
+        ed_obs = st.text_area(
+            _label_com_limite("Observações", 1000),
+            value=str(cli_atual.get("observacoes") or "")[:1000],
+            max_chars=1000,
+            height=100,
+        )
+
+        col_btn_alt, col_btn_exc = st.columns([2, 1])
+        with col_btn_alt:
+            salvar_alt = st.form_submit_button("💾 Salvar Alterações", type="primary", use_container_width=True)
+        with col_btn_exc:
+            excluir_cli = st.form_submit_button("🗑️ Excluir Cliente", use_container_width=True) if pode_excluir else False
+
+        if salvar_alt:
+            cnpj_limpo_ed = limpar_numeros(ed_cnpj)
+            cpf_limpo_ed = limpar_numeros(ed_cpf_resp)
+            if not validar_cnpj_algoritmo(cnpj_limpo_ed):
+                st.error("CNPJ inválido. Verifique os 14 dígitos.")
+            elif ed_cpf_resp.strip() and len(cpf_limpo_ed) != 11:
+                st.error("CPF do Responsável inválido. Informe os 11 dígitos no formato 000.000.000-00.")
+            elif not ed_razao.strip() or not ed_resp.strip():
+                st.error("Razão Social e Responsável são obrigatórios.")
+            else:
+                try:
+                    conn = conectar_db()
+                    _garantir_coluna_observacoes(conn)
+                    conn.execute(
+                        """
+                        UPDATE clientes
+                        SET cnpj = ?, razao_social = ?, nome_fantasia = ?,
+                            responsavel_pf = ?, cpf_responsavel = ?, telefone = ?,
+                            email = ?, cep = ?, logradouro = ?, numero = ?,
+                            complemento = ?, bairro = ?, cidade = ?, uf = ?,
+                            categoria = ?, status_cliente = ?, cnae_principal = ?,
+                            cnaes_secundarios = ?, etapa_funil = ?, valor_estimado = ?,
+                            servico_interesse = ?, proximo_contato = ?, observacoes = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            formatar_cnpj(cnpj_limpo_ed),
+                            ed_razao.strip()[:160],
+                            (ed_fantasia or ed_razao).strip()[:140],
+                            ed_resp.strip()[:100],
+                            formatar_cpf(cpf_limpo_ed)[:14] if cpf_limpo_ed else "",
+                            formatar_telefone(ed_tel)[:16],
+                            ed_email.strip()[:120],
+                            formatar_cep(ed_cep)[:9],
+                            ed_logradouro.strip()[:160],
+                            ed_numero.strip()[:20],
+                            ed_complemento.strip()[:100],
+                            ed_bairro.strip()[:100],
+                            ed_cidade.strip()[:100],
+                            ed_uf.strip().upper()[:2],
+                            ed_cat,
+                            ed_status,
+                            ed_cnae_prin.strip()[:220],
+                            ed_cnaes_sec.strip()[:1000],
+                            ed_etapa,
+                            float(ed_valor or 0.0),
+                            ed_serv,
+                            ed_prox_dt.strftime("%d/%m/%Y") if ed_prox_dt else "",
+                            ed_obs.strip()[:1000],
+                            cid_atual,
+                        ),
+                    )
+                    conn.commit()
+                    conn.close()
+                    if f"ed_cep_preenchido_{cid_atual}" in st.session_state:
+                        del st.session_state[f"ed_cep_preenchido_{cid_atual}"]
+                    st.session_state["cli_editar_id_ativo"] = None
+                    st.session_state.msg_sucesso_cliente = f"✅ Cliente '{ed_razao.strip()}' atualizado com sucesso!"
+                    st.rerun()
+                except ERROS_INTEGRIDADE:
+                    st.error("Este CNPJ já está sendo usado por outro cliente.")
+
+        if excluir_cli and pode_excluir:
+            try:
+                conn = conectar_db()
+                conn.execute("DELETE FROM clientes WHERE id = ?", (cid_atual,))
+                conn.commit()
+                conn.close()
+                if f"ed_cep_preenchido_{cid_atual}" in st.session_state:
+                    del st.session_state[f"ed_cep_preenchido_{cid_atual}"]
+                st.session_state["cli_editar_id_ativo"] = None
+                st.session_state.msg_sucesso_cliente = "🗑️ Cliente excluído com sucesso!"
+                st.rerun()
+            except ERROS_INTEGRIDADE:
+                st.error("Não é possível excluir este cliente pois ele possui atividades, propostas ou checklists vinculados.")
 
 
-def _preparar_busca_cep(cep_texto):
-    cep_fmt = formatar_cep(cep_texto)
-    cep_limpo = limpar_numeros(cep_fmt)
-
-    if len(cep_limpo) != 8:
-        st.session_state.cep_aplicar_pendente = {"cep": cep_fmt}
-        st.session_state.cad_aviso_cep = "Informe um CEP com 8 dígitos ou preencha o endereço manualmente."
-        return
-
-    with st.spinner("Buscando endereço pelo CEP..."):
-        dados_cep, erro_cep = consultar_cep_api(cep_limpo)
-
-    if dados_cep:
-        st.session_state.cad_aviso_cep = ""
-        st.session_state.cep_aplicar_pendente = dados_cep
-        st.session_state.msg_sucesso_cadastro = "📍 Endereço carregado pelo CEP."
-    else:
-        st.session_state.cep_aplicar_pendente = {"cep": cep_fmt}
-        st.session_state.cad_aviso_cep = erro_cep or "CEP não localizado. Preencha o endereço manualmente."
-
-
-def _renderizar_consulta_clientes():
-    col_topo_esq, col_topo_dir = st.columns([3.2, 1.3])
-    with col_topo_esq:
-        st.subheader("📋 Clientes Cadastrados")
-    with col_topo_dir:
-        st.write("")
-        if st.button("➕ Novo Cadastro", type="primary", use_container_width=True, key="btn_ir_novo_cadastro"):
-            st.session_state.limpar_form_pendente = True
-            st.session_state.clientes_subtela = "novo"
-            st.rerun()
+def renderizar_tela_clientes(pode_editar=True, pode_excluir=False):
+    st.title("🏢 Clientes (Consulta e Cadastro)")
 
     conn = conectar_db()
-    df_clientes = pd.read_sql_query("""
-        SELECT id, cnpj, razao_social, nome_fantasia, categoria, status_cliente,
-               responsavel_pf, telefone, email, cep, logradouro, numero,
-               complemento, bairro, cidade, uf, cnae_principal, cnaes_secundarios
-        FROM clientes
-        ORDER BY razao_social ASC
-    """, conn)
+    _garantir_coluna_observacoes(conn)
     conn.close()
 
-    total_geral_base = len(df_clientes)
+    opcoes_servicos = obter_opcoes_servicos_nomes(apenas_ativos=True)
 
-    if total_geral_base == 0:
-        st.info("Nenhuma empresa cadastrada até o momento. Clique em 'Novo Cadastro' para incluir.")
+    if "msg_sucesso_cliente" in st.session_state:
+        st.success(st.session_state.msg_sucesso_cliente)
+        st.toast(st.session_state.msg_sucesso_cliente)
+        del st.session_state.msg_sucesso_cliente
+
+    # Se um cliente foi selecionado na listagem e o usuário pode editar, abre a tela de edição/exclusão
+    id_editar_ativo = st.session_state.get("cli_editar_id_ativo")
+    if id_editar_ativo is not None and pode_editar:
+        conn = conectar_db()
+        df_um = pd.read_sql_query("SELECT * FROM clientes WHERE id = ?", conn, params=(int(id_editar_ativo),))
+        conn.close()
+        if not df_um.empty:
+            _renderizar_tela_edicao_cliente(dict(df_um.iloc[0]), opcoes_servicos, pode_excluir=pode_excluir)
+            return
+        else:
+            st.session_state["cli_editar_id_ativo"] = None
+
+    if pode_editar:
+        with st.expander("➕ Cadastrar Novo Cliente", expanded=False):
+            st.caption("Preencha os dados da empresa ou consulte o CNPJ na Receita Federal para autopreenchimento.")
+
+            col_cons_cnpj, col_cons_cep = st.columns([2, 1])
+            with col_cons_cnpj:
+                st.session_state.setdefault("cli_consulta_cnpj", "")
+                if st.session_state["cli_consulta_cnpj"]:
+                    st.session_state["cli_consulta_cnpj"] = formatar_cnpj(st.session_state["cli_consulta_cnpj"])[:18]
+                cnpj_consulta = st.text_input(
+                    _label_com_limite("CNPJ para consulta (digite os 14 dígitos e pressione Enter)", 18),
+                    max_chars=18,
+                    placeholder="00.000.000/0000-00",
+                    key="cli_consulta_cnpj",
+                    on_change=_ao_alterar_cnpj_consulta,
+                )
+
+                msg_cnpj_cli = st.session_state.pop("_msg_consulta_cnpj_cli", None)
+                if msg_cnpj_cli:
+                    tipo_msg, txt_msg = msg_cnpj_cli
+                    if tipo_msg == "success":
+                        st.success(txt_msg)
+                    else:
+                        st.error(txt_msg)
+
+                b_cnpj1, b_cnpj2 = st.columns([1.4, 1.2])
+                with b_cnpj1:
+                    if st.button("🔎 Consultar CNPJ", width="stretch", key="btn_consultar_cnpj_cli"):
+                        _executar_consulta_cnpj_cadastro(cnpj_consulta)
+                        st.rerun()
+                with b_cnpj2:
+                    if st.button("🧹 Limpar Campos", width="stretch", key="btn_limpar_campos_cli"):
+                        _limpar_campos_cadastro_cliente()
+                        st.rerun()
+
+            with col_cons_cep:
+                cep_rapido = st.text_input(
+                    _label_com_limite("CEP para busca", 9),
+                    max_chars=9,
+                    placeholder="00000-000",
+                    key="cli_busca_cep",
+                )
+                if st.button("📍 Buscar CEP", use_container_width=True, key="btn_buscar_cep_cli"):
+                    dados_cep, erro_cep = consultar_cep_api(cep_rapido)
+                    if dados_cep:
+                        st.session_state["cli_cep"] = dados_cep.get("cep", "")[:9]
+                        st.session_state["cli_logradouro"] = (dados_cep.get("logradouro") or "")[:160]
+                        st.session_state["cli_bairro"] = (dados_cep.get("bairro") or "")[:100]
+                        st.session_state["cli_cidade"] = (dados_cep.get("cidade") or "")[:100]
+                        st.session_state["cli_uf"] = (dados_cep.get("uf") or "RS")[:2]
+                        if dados_cep.get("complemento"):
+                            st.session_state["cli_complemento"] = (dados_cep.get("complemento") or "")[:100]
+                        st.success("Endereço preenchido a partir do CEP!")
+                        st.rerun()
+                    else:
+                        st.warning(erro_cep or "CEP não localizado.")
+
+            st.divider()
+
+            with st.form("form_cadastro_cliente", clear_on_submit=False):
+                l1_c1, l1_c2, l1_c3 = st.columns([1.4, 2.2, 1.8])
+                with l1_c1:
+                    cnpj_val = st.text_input(
+                        _label_com_limite("CNPJ *", 18),
+                        max_chars=18,
+                        placeholder="00.000.000/0000-00",
+                        key="cli_cnpj",
+                    )
+                with l1_c2:
+                    razao_social = st.text_input(
+                        _label_com_limite("Razão Social *", 160),
+                        max_chars=160,
+                        placeholder="Nome empresarial completo",
+                        key="cli_razao_social",
+                    )
+                with l1_c3:
+                    nome_fantasia = st.text_input(
+                        _label_com_limite("Nome Fantasia", 140),
+                        max_chars=140,
+                        placeholder="Nome comercial",
+                        key="cli_nome_fantasia",
+                    )
+
+                l2_c1, l2_c2, l2_c3, l2_c4 = st.columns([1.8, 1.3, 1.4, 1.6])
+                with l2_c1:
+                    responsavel_pf = st.text_input(
+                        _label_com_limite("Responsável *", 100),
+                        max_chars=100,
+                        placeholder="Nome do responsável",
+                        key="cli_responsavel",
+                    )
+                if st.session_state.get("cli_cpf_resp"):
+                    st.session_state["cli_cpf_resp"] = formatar_cpf(st.session_state["cli_cpf_resp"])[:14]
+
+                with l2_c2:
+                    cpf_responsavel = st.text_input(
+                        _label_com_limite("CPF Responsável", 14),
+                        max_chars=14,
+                        placeholder="000.000.000-00",
+                        key="cli_cpf_resp",
+                    )
+                with l2_c3:
+                    telefone = st.text_input(
+                        _label_com_limite("Telefone", 16),
+                        max_chars=16,
+                        placeholder="(99)99999-9999",
+                        key="cli_telefone",
+                    )
+                with l2_c4:
+                    email = st.text_input(
+                        _label_com_limite("E-mail", 120),
+                        max_chars=120,
+                        placeholder="contato@empresa.com.br",
+                        key="cli_email",
+                    )
+
+                l3_c1, l3_c2, l3_c3, l3_c4 = st.columns([1.2, 1.3, 1.3, 1.2])
+                with l3_c1:
+                    categoria = st.selectbox("Categoria *", CATEGORIAS_CLIENTE, index=0, key="cli_categoria")
+                with l3_c2:
+                    status_cliente = st.selectbox("Status *", STATUS_CLIENTE, index=0, key="cli_status")
+                with l3_c3:
+                    etapa_funil = st.selectbox("Etapa do Funil", ETAPAS_FUNIL, index=0, key="cli_etapa")
+                with l3_c4:
+                    valor_estimado = st.number_input(
+                        "Valor Estimado (R$)",
+                        min_value=0.0,
+                        step=100.0,
+                        format="%.2f",
+                        key="cli_valor_est",
+                    )
+
+                l4_c1, l4_c2 = st.columns([2.0, 1.2])
+                with l4_c1:
+                    servico_interesse = st.selectbox(
+                        "Serviço de Interesse",
+                        opcoes_servicos,
+                        index=0,
+                        key="cli_servico_int",
+                    )
+                with l4_c2:
+                    proximo_contato_dt = st.date_input(
+                        "Próximo Contato",
+                        value=date.today(),
+                        key="cli_prox_contato",
+                    )
+
+                l5_c1, l5_c2, l5_c3, l5_c4 = st.columns([1.1, 2.4, 0.9, 1.4])
+                with l5_c1:
+                    cep = st.text_input(
+                        _label_com_limite("CEP", 9),
+                        max_chars=9,
+                        placeholder="00000-000",
+                        key="cli_cep",
+                    )
+                with l5_c2:
+                    logradouro = st.text_input(
+                        _label_com_limite("Logradouro", 160),
+                        max_chars=160,
+                        placeholder="Rua, avenida, estrada...",
+                        key="cli_logradouro",
+                    )
+                with l5_c3:
+                    numero = st.text_input(
+                        _label_com_limite("Número", 20),
+                        max_chars=20,
+                        placeholder="123",
+                        key="cli_numero",
+                    )
+                with l5_c4:
+                    complemento = st.text_input(
+                        _label_com_limite("Complemento", 100),
+                        max_chars=100,
+                        placeholder="Sala, bloco, galpão...",
+                        key="cli_complemento",
+                    )
+
+                l6_c1, l6_c2, l6_c3 = st.columns([1.8, 1.8, 0.8])
+                with l6_c1:
+                    bairro = st.text_input(
+                        _label_com_limite("Bairro", 100),
+                        max_chars=100,
+                        key="cli_bairro",
+                    )
+                with l6_c2:
+                    cidade = st.text_input(
+                        _label_com_limite("Cidade", 100),
+                        max_chars=100,
+                        key="cli_cidade",
+                    )
+                with l6_c3:
+                    uf = st.text_input(
+                        _label_com_limite("UF", 2),
+                        max_chars=2,
+                        key="cli_uf",
+                    )
+
+                cnae_principal = st.text_input(
+                    _label_com_limite("CNAE Principal", 220),
+                    max_chars=220,
+                    key="cli_cnae_prin",
+                )
+                cnaes_secundarios = st.text_area(
+                    _label_com_limite("CNAEs Secundários", 1000),
+                    max_chars=1000,
+                    height=80,
+                    key="cli_cnaes_sec",
+                )
+                observacoes = st.text_area(
+                    _label_com_limite("Observações", 1000),
+                    max_chars=1000,
+                    height=100,
+                    placeholder="Informações complementares sobre o cliente, particularidades, acordos ou anotações gerais...",
+                    key="cli_observacoes",
+                )
+
+                if st.form_submit_button("💾 Salvar Cliente", type="primary", use_container_width=True):
+                    cnpj_limpo = limpar_numeros(cnpj_val)
+                    cnpj_fmt_final = formatar_cnpj(cnpj_limpo)
+                    cpf_limpo = limpar_numeros(cpf_responsavel)
+                    cpf_fmt_final = formatar_cpf(cpf_limpo)[:14] if cpf_limpo else ""
+                    telefone_fmt_final = formatar_telefone(telefone)
+                    cep_fmt_final = formatar_cep(cep)
+
+                    if not validar_cnpj_algoritmo(cnpj_limpo):
+                        st.error("CNPJ inválido. Verifique os 14 dígitos.")
+                    elif cpf_responsavel.strip() and len(cpf_limpo) != 11:
+                        st.error("CPF do Responsável inválido. Informe os 11 dígitos no formato 000.000.000-00.")
+                    elif not razao_social.strip() or not responsavel_pf.strip():
+                        st.error("Preencha os campos obrigatórios: Razão Social e Responsável.")
+                    else:
+                        try:
+                            conn = conectar_db()
+                            _garantir_coluna_observacoes(conn)
+                            conn.execute(
+                                """
+                                INSERT INTO clientes (
+                                    cnpj, razao_social, nome_fantasia, responsavel_pf,
+                                    cpf_responsavel, telefone, email, cep, logradouro,
+                                    numero, complemento, bairro, cidade, uf,
+                                    categoria, status_cliente, cnae_principal, cnaes_secundarios,
+                                    etapa_funil, valor_estimado, servico_interesse,
+                                    proximo_contato, observacoes
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                """,
+                                (
+                                    cnpj_fmt_final,
+                                    razao_social.strip()[:160],
+                                    (nome_fantasia or razao_social).strip()[:140],
+                                    responsavel_pf.strip()[:100],
+                                    cpf_fmt_final,
+                                    telefone_fmt_final[:16],
+                                    email.strip()[:120],
+                                    cep_fmt_final[:9],
+                                    logradouro.strip()[:160],
+                                    numero.strip()[:20],
+                                    complemento.strip()[:100],
+                                    bairro.strip()[:100],
+                                    cidade.strip()[:100],
+                                    uf.strip().upper()[:2],
+                                    categoria,
+                                    status_cliente,
+                                    cnae_principal.strip()[:220],
+                                    cnaes_secundarios.strip()[:1000],
+                                    etapa_funil,
+                                    float(valor_estimado or 0.0),
+                                    servico_interesse,
+                                    proximo_contato_dt.strftime("%d/%m/%Y") if proximo_contato_dt else "",
+                                    observacoes.strip()[:1000],
+                                ),
+                            )
+                            conn.commit()
+                            conn.close()
+                            _limpar_campos_cadastro_cliente()
+                            st.session_state.msg_sucesso_cliente = (
+                                f"✅ Cliente '{razao_social.strip()}' cadastrado com sucesso!"
+                            )
+                            st.rerun()
+                        except ERROS_INTEGRIDADE:
+                            st.error("Já existe um cliente cadastrado com este CNPJ.")
+
+    st.divider()
+    st.subheader("📋 Base de Clientes")
+    if pode_editar:
+        st.caption("Clique na caixa de seleção à esquerda de um cliente na listagem para abrir a tela de edição/exclusão.")
+
+    f1, f2, f3 = st.columns([2.2, 1.3, 1.3])
+    with f1:
+        busca = st.text_input(
+            _label_com_limite("Buscar por Razão Social, CNPJ ou Responsável", 120),
+            max_chars=120,
+            key="filtro_cli_busca",
+        )
+    with f2:
+        filtro_cat = st.selectbox("Filtrar Categoria", ["Todas"] + CATEGORIAS_CLIENTE, key="filtro_cli_cat")
+    with f3:
+        filtro_status = st.selectbox("Filtrar Status", ["Todos"] + STATUS_CLIENTE, key="filtro_cli_status")
+
+    conn = conectar_db()
+    _garantir_coluna_observacoes(conn)
+    df_clientes = pd.read_sql_query("SELECT * FROM clientes ORDER BY id DESC", conn)
+    conn.close()
+
+    if df_clientes.empty:
+        st.info("Nenhum cliente cadastrado até o momento.")
         return
 
-    f1, f2, f3, f4 = st.columns([2.2, 1.2, 1.1, 1.3])
-    with f1:
-        termo_busca = st.text_input(
-            "Buscar por Razão Social, Nome Fantasia, CNPJ ou Responsável",
-            placeholder="Digite para filtrar...",
-            key="busca_cliente_lista"
-        ).strip().lower()
-    with f2:
-        cat_filtro = st.selectbox("Categoria", ["Todas"] + list(CATEGORIAS_CLIENTE), key="filtro_cat_cliente")
-    with f3:
-        status_filtro = st.selectbox("Status", ["Todos"] + list(STATUS_CLIENTE), key="filtro_status_cliente")
-    with f4:
-        cidades_disp = sorted([
-            c for c in df_clientes["cidade"].dropna().astype(str).str.strip().unique() if c
-        ])
-        cid_filtro = st.selectbox("Cidade", ["Todas"] + cidades_disp, key="filtro_cid_cliente")
-
-    df_view = df_clientes.copy()
-    df_view["categoria"] = df_view["categoria"].fillna(CATEGORIAS_CLIENTE[0])
-    df_view["status_cliente"] = df_view["status_cliente"].fillna("Ativo")
-
-    if termo_busca:
-        termo_num = limpar_numeros(termo_busca)
+    df_filtrado = df_clientes.copy()
+    if busca and busca.strip():
+        termo = busca.strip().lower()
+        termo_num = limpar_numeros(busca)
         mascara = (
-            df_view["razao_social"].fillna("").str.lower().str.contains(termo_busca, regex=False)
-            | df_view["nome_fantasia"].fillna("").str.lower().str.contains(termo_busca, regex=False)
-            | df_view["responsavel_pf"].fillna("").str.lower().str.contains(termo_busca, regex=False)
-            | df_view["cnpj"].fillna("").apply(limpar_numeros).str.contains(termo_num if termo_num else "___", regex=False)
+            df_filtrado["razao_social"].fillna("").str.lower().str.contains(termo, regex=False)
+            | df_filtrado["nome_fantasia"].fillna("").str.lower().str.contains(termo, regex=False)
+            | df_filtrado["responsavel_pf"].fillna("").str.lower().str.contains(termo, regex=False)
+            | df_filtrado["cnpj"].fillna("").str.lower().str.contains(termo, regex=False)
         )
-        df_view = df_view[mascara]
+        if termo_num:
+            mascara = mascara | df_filtrado["cnpj"].fillna("").apply(limpar_numeros).str.contains(termo_num, regex=False)
+        df_filtrado = df_filtrado[mascara]
 
-    if cat_filtro != "Todas":
-        df_view = df_view[df_view["categoria"] == cat_filtro]
+    if filtro_cat != "Todas" and "categoria" in df_filtrado.columns:
+        df_filtrado = df_filtrado[df_filtrado["categoria"] == filtro_cat]
 
-    if status_filtro != "Todos":
-        df_view = df_view[df_view["status_cliente"] == status_filtro]
+    if filtro_status != "Todos" and "status_cliente" in df_filtrado.columns:
+        df_filtrado = df_filtrado[df_filtrado["status_cliente"] == filtro_status]
 
-    if cid_filtro != "Todas":
-        df_view = df_view[df_view["cidade"].fillna("").str.strip() == cid_filtro]
+    if df_filtrado.empty:
+        st.warning("Nenhum cliente encontrado com os filtros aplicados.")
+        return
 
-    total_filtrado = len(df_view)
+    df_exibicao = df_filtrado.copy()
+    df_exibicao["CNPJ"] = df_exibicao["cnpj"].apply(formatar_cnpj)
+    df_exibicao["Telefone"] = df_exibicao["telefone"].apply(formatar_telefone)
+    df_exibicao["Valor Estimado"] = df_exibicao["valor_estimado"].apply(formatar_moeda)
+    df_exibicao["Follow-up"] = df_exibicao["proximo_contato"].apply(lambda d: avaliar_status_followup(d)[1])
 
-    p_col1, p_col2, p_col3 = st.columns([1.2, 1.3, 2.5])
-    with p_col1:
-        itens_por_pagina = st.selectbox(
-            "Registros por página",
-            [10, 20, 50, 100],
-            index=1,
-            key="qtd_por_pagina_clientes"
-        )
-    total_paginas = max(1, math.ceil(total_filtrado / itens_por_pagina)) if total_filtrado > 0 else 1
-    if "pagina_atual_clientes" not in st.session_state:
-        st.session_state.pagina_atual_clientes = 1
-    if st.session_state.pagina_atual_clientes > total_paginas:
-        st.session_state.pagina_atual_clientes = total_paginas
+    colunas_tab = [
+        "id",
+        "CNPJ",
+        "razao_social",
+        "responsavel_pf",
+        "Telefone",
+        "categoria",
+        "status_cliente",
+        "etapa_funil",
+        "Valor Estimado",
+        "Follow-up",
+        "observacoes",
+    ]
+    colunas_existentes = [c for c in colunas_tab if c in df_exibicao.columns]
 
-    with p_col2:
-        pagina_sel = st.number_input(
-            f"Página (1 a {total_paginas})",
-            min_value=1,
-            max_value=total_paginas,
-            value=int(st.session_state.pagina_atual_clientes),
-            step=1,
-            key="num_pagina_clientes"
-        )
-        st.session_state.pagina_atual_clientes = int(pagina_sel)
-
-    inicio_idx = (st.session_state.pagina_atual_clientes - 1) * itens_por_pagina
-    fim_idx = inicio_idx + itens_por_pagina
-    df_pagina = df_view.iloc[inicio_idx:fim_idx].copy()
-    qtd_exibida = len(df_pagina)
-
-    with p_col3:
-        st.write("")
-        st.markdown(
-            f"**Exibindo {qtd_exibida} de {total_filtrado} filtrados** "
-            f"*(Total geral na base: {total_geral_base} clientes)*"
-        )
-
-    st.caption("Clique em uma linha da tabela para alterar ou excluir o cadastro.")
-
-    df_tabela = pd.DataFrame({
-        "ID": df_pagina["id"],
-        "CNPJ": df_pagina["cnpj"],
-        "Razão Social": df_pagina["razao_social"],
-        "Nome Fantasia": df_pagina["nome_fantasia"].fillna(""),
-        "Categoria": df_pagina["categoria"],
-        "Status": df_pagina["status_cliente"],
-        "Responsável": df_pagina["responsavel_pf"],
-        "Telefone": df_pagina["telefone"].fillna(""),
-        "E-mail": df_pagina["email"].fillna(""),
-        "CEP": df_pagina["cep"].fillna("").apply(formatar_cep),
-        "Cidade": df_pagina["cidade"].fillna(""),
-        "UF": df_pagina["uf"].fillna(""),
-        "CNAE Principal": df_pagina["cnae_principal"].fillna(""),
-    }).reset_index(drop=True)
-
-    nonce = int(st.session_state.get("tabela_clientes_nonce", 0))
-    evento = st.dataframe(
-        df_tabela,
-        use_container_width=True,
-        hide_index=True,
-        height=520,
-        on_select="rerun",
-        selection_mode="single-row",
-        key=f"tabela_relacao_clientes_{nonce}"
+    df_tabela_pronta = df_exibicao[colunas_existentes].rename(
+        columns={
+            "id": "ID",
+            "razao_social": "Razão Social",
+            "responsavel_pf": "Responsável",
+            "categoria": "Categoria",
+            "status_cliente": "Status",
+            "etapa_funil": "Etapa do Funil",
+            "observacoes": "Observações",
+        }
     )
 
-    linhas_sel = evento.selection.rows if (evento and evento.selection) else []
-    if linhas_sel and len(df_tabela) > 0:
-        idx_linha = int(linhas_sel[0])
-        if 0 <= idx_linha < len(df_tabela):
-            id_selecionado = int(df_tabela.iloc[idx_linha]["ID"])
-            modal_editar_cliente(id_selecionado)
-
-
-def _renderizar_novo_cadastro_cliente():
-    col_esq, col_dir = st.columns([3.2, 1.3])
-    with col_esq:
-        st.subheader("➕ Cadastro de Novo Cliente")
-    with col_dir:
-        st.write("")
-        if st.button("⬅️ Voltar para Consulta", use_container_width=True, key="btn_voltar_consulta_cli"):
-            st.session_state.limpar_form_pendente = True
-            st.session_state.clientes_subtela = "consulta"
-            st.rerun()
-
-    if "msg_alerta_cnpj" in st.session_state:
-        st.warning(st.session_state.msg_alerta_cnpj)
-        del st.session_state.msg_alerta_cnpj
-
-    with st.container(border=True):
-        st.markdown("##### Consulta Automática por CNPJ")
-        col_cnpj_in, col_cnpj_btn = st.columns([2.5, 1.3])
-        with col_cnpj_in:
-            st.text_input(
-                "CNPJ para Consulta (pressione Enter ou clique em Buscar)",
-                placeholder="00.000.000/0001-00",
-                key="input_cnpj_api",
-                on_change=_ao_pressionar_enter_cnpj
-            )
-        with col_cnpj_btn:
-            st.write("")
-            st.write("")
-            if st.button("🔍 Buscar CNPJ", type="primary", use_container_width=True, key="btn_buscar_cnpj"):
-                _executar_consulta_cnpj(st.session_state.get("input_cnpj_api", ""), forcar=True)
+    try:
+        evento = st.dataframe(
+            df_tabela_pronta,
+            use_container_width=True,
+            hide_index=True,
+            on_select="rerun",
+            selection_mode="single-row",
+            key="tabela_clientes_selecao",
+        )
+        linhas_sel = getattr(getattr(evento, "selection", None), "rows", []) or []
+        if linhas_sel and pode_editar:
+            idx_linha = linhas_sel[0]
+            if 0 <= idx_linha < len(df_filtrado):
+                cid_escolhido = int(df_filtrado.iloc[idx_linha]["id"])
+                st.session_state["cli_editar_id_ativo"] = cid_escolhido
                 st.rerun()
-
-    with st.container(border=True):
-        st.markdown("##### Dados da Empresa")
-        c1, c2, c3, c4 = st.columns([1.4, 2.1, 1.2, 1.0])
-        with c1:
-            cnpj_val = st.text_input("CNPJ *", key="fld_cnpj")
-        with c2:
-            razao_val = st.text_input("Razão Social *", key="fld_razao")
-        with c3:
-            cat_val = st.selectbox("Categoria *", CATEGORIAS_CLIENTE, key="fld_categoria")
-        with c4:
-            status_val = st.selectbox("Status *", STATUS_CLIENTE, key="fld_status")
-
-        f1, r1, r2, r3 = st.columns([1.5, 1.8, 1.4, 1.6])
-        with f1:
-            fantasia_val = st.text_input("Nome Fantasia", key="fld_fantasia")
-        with r1:
-            resp_val = st.text_input("Responsável *", key="fld_resp")
-        with r2:
-            tel_val = st.text_input("Telefone / WhatsApp", key="fld_tel")
-        with r3:
-            email_val = st.text_input("E-mail", key="fld_email")
-
-        st.markdown("##### CNAEs")
-        cnae_p_val = st.text_input("CNAE Principal", key="fld_cnae_prin")
-        cnae_s_val = st.text_area("CNAEs Secundários", height=75, key="fld_cnaes_sec")
-
-        st.markdown("##### Endereço")
-        col_cep_campo, col_cep_acao = st.columns([1.5, 1.5])
-        with col_cep_campo:
-            cep_input_bruto = st.text_input("CEP", placeholder="00000-000", key="fld_cep")
-        with col_cep_acao:
-            st.write("")
-            st.write("")
-            if st.button("🔎 Buscar CEP", key="btn_buscar_cep", use_container_width=True):
-                _preparar_busca_cep(cep_input_bruto)
+    except TypeError:
+        st.dataframe(df_tabela_pronta, use_container_width=True, hide_index=True)
+        if pode_editar:
+            mapa_fallback = {
+                f"#{int(r['id'])} — {r['razao_social']} ({formatar_cnpj(r['cnpj'])})": int(r["id"])
+                for _, r in df_filtrado.iterrows()
+            }
+            opcoes_fb = ["— Selecione um cliente para abrir a edição —"] + list(mapa_fallback.keys())
+            escolha_fb = st.selectbox("Abrir cadastro do cliente", opcoes_fb, key="cli_editar_fallback_box")
+            if escolha_fb != opcoes_fb[0]:
+                st.session_state["cli_editar_id_ativo"] = mapa_fallback[escolha_fb]
                 st.rerun()
-
-        if st.session_state.get("cad_aviso_cep"):
-            st.info(st.session_state.cad_aviso_cep)
-
-        e1, e2, e3 = st.columns([2.8, 1.0, 1.4])
-        with e1:
-            log_val = st.text_input("Logradouro", key="fld_log")
-        with e2:
-            num_val = st.text_input("Número", key="fld_num")
-        with e3:
-            comp_val = st.text_input("Complemento", key="fld_comp")
-
-        e4, e5, e6 = st.columns([2.2, 2.2, 0.9])
-        with e4:
-            bairro_val = st.text_input("Bairro", key="fld_bairro")
-        with e5:
-            cidade_val = st.text_input("Cidade", key="fld_cidade")
-        with e6:
-            uf_val = st.text_input("UF", max_chars=2, key="fld_uf")
-
-        b1, b2 = st.columns([1.6, 1.0])
-        with b1:
-            if st.button("💾 Salvar Cadastro da Empresa", type="primary", use_container_width=True, key="btn_salvar_cliente"):
-                cnpj_limpo = limpar_numeros(cnpj_val)
-                if not validar_cnpj_algoritmo(cnpj_limpo):
-                    st.error("CNPJ inválido. Informe um CNPJ válido com 14 dígitos.")
-                elif not razao_val.strip() or not resp_val.strip():
-                    st.error("Os campos 'Razão Social' e 'Responsável' são obrigatórios.")
-                else:
-                    try:
-                        conn = conectar_db()
-                        conn.execute("""
-                            INSERT INTO clientes (
-                                cnpj, razao_social, nome_fantasia, responsavel_pf,
-                                telefone, email, cep, logradouro, numero, complemento,
-                                bairro, cidade, uf, categoria, status_cliente,
-                                cnae_principal, cnaes_secundarios
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """, (
-                            cnpj_limpo,
-                            razao_val.strip(),
-                            fantasia_val.strip(),
-                            resp_val.strip(),
-                            tel_val.strip(),
-                            email_val.strip(),
-                            formatar_cep(cep_input_bruto),
-                            log_val.strip(),
-                            num_val.strip(),
-                            comp_val.strip(),
-                            bairro_val.strip(),
-                            cidade_val.strip(),
-                            uf_val.strip().upper(),
-                            cat_val,
-                            status_val,
-                            cnae_p_val.strip(),
-                            cnae_s_val.strip(),
-                        ))
-                        conn.commit()
-                        conn.close()
-                        st.session_state.limpar_form_pendente = True
-                        st.session_state.clientes_subtela = "consulta"
-                        st.session_state.msg_sucesso_cadastro = f"✅ Empresa '{razao_val.strip()}' cadastrada com sucesso!"
-                        st.rerun()
-                    except sqlite3.IntegrityError:
-                        st.error("Já existe uma empresa cadastrada com este CNPJ.")
-        with b2:
-            if st.button("🧹 Limpar Campos", use_container_width=True, key="btn_limpar_cliente"):
-                st.session_state.limpar_form_pendente = True
-                st.rerun()
-
-
-def renderizar_tela_clientes():
-    st.title("👥 Gestão de Clientes")
-    _garantir_estado_clientes()
-
-    if st.session_state.get("limpar_form_pendente"):
-        _aplicar_limpeza_campos_agora()
-
-    if st.session_state.get("cep_aplicar_pendente"):
-        _aplicar_cep_pendente_agora()
-
-    if "msg_sucesso_cadastro" in st.session_state:
-        msg_txt = st.session_state.msg_sucesso_cadastro
-        st.toast(msg_txt)
-        st.success(msg_txt)
-        del st.session_state.msg_sucesso_cadastro
-
-    if st.session_state.clientes_subtela == "novo":
-        _renderizar_novo_cadastro_cliente()
-    else:
-        _renderizar_consulta_clientes()
