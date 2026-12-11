@@ -676,11 +676,32 @@ def _popular_permissoes_padrao(cursor):
 
 
 def _popular_servicos_padrao(cursor):
-    for nome_serv in OPCOES_SERVICOS:
-        cursor.execute("""
-            INSERT OR IGNORE INTO servicos (nome, descricao, valor_padrao, ativo)
-            VALUES (?, ?, 0.0, 1)
-        """, (nome_serv, "Serviço padrão SegSerra SST"))
+    """Popula os serviços padrão apenas uma única vez em bancos recém-criados (nunca recria excluídos)."""
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS configuracoes_sistema (
+            chave TEXT PRIMARY KEY,
+            valor TEXT NOT NULL
+        )
+    """)
+    ja_init = cursor.execute(
+        "SELECT valor FROM configuracoes_sistema WHERE chave = ?",
+        ("servicos_padrao_inicializados",),
+    ).fetchone()
+    if ja_init is not None:
+        return
+
+    qtd_serv = cursor.execute("SELECT COUNT(*) FROM servicos").fetchone()[0]
+    if int(qtd_serv or 0) == 0:
+        for nome_serv in OPCOES_SERVICOS:
+            cursor.execute("""
+                INSERT OR IGNORE INTO servicos (nome, descricao, valor_padrao, ativo)
+                VALUES (?, ?, 0.0, 1)
+            """, (nome_serv, "Serviço padrão SegSerra SST"))
+
+    cursor.execute("""
+        INSERT OR IGNORE INTO configuracoes_sistema (chave, valor)
+        VALUES (?, ?)
+    """, ("servicos_padrao_inicializados", "1"))
 
 
 def obter_servicos_cadastrados(apenas_ativos=False):
@@ -695,7 +716,6 @@ def obter_servicos_cadastrados(apenas_ativos=False):
             ativo INTEGER DEFAULT 1
         )
     """)
-    _popular_servicos_padrao(cursor)
     conn.commit()
 
     if apenas_ativos:
