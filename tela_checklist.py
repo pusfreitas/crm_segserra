@@ -1,4 +1,5 @@
 import json
+import re
 import uuid
 from datetime import date, time, timedelta, datetime
 import pandas as pd
@@ -8,6 +9,13 @@ from database import (
     obter_modelo_checklist,
     obter_modelo_checklist_padrao,
     salvar_modelo_checklist,
+)
+from relatorio_checklist import (
+    STATUS_MEDIDA_OPCOES,
+    extrair_medidas_do_checklist,
+    gerar_pdf_relatorio_medidas_bytes,
+    montar_consideracoes_iniciais,
+    montar_html_relatorio_medidas,
 )
 from utils import converter_str_data, converter_str_hora, formatar_cnpj
 
@@ -351,6 +359,284 @@ def _modal_confirmar_exclusao_checklist():
             st.rerun()
 
 
+def _fechar_modal_pos_salvar_checklist():
+    st.session_state.pop("chk_pos_salvar_relatorio", None)
+
+
+@st.dialog("✅ Checklist salvo!", on_dismiss=_fechar_modal_pos_salvar_checklist)
+def _modal_pos_salvar_relatorio_checklist():
+    info = st.session_state.get("chk_pos_salvar_relatorio")
+    if not info:
+        st.rerun()
+        return
+
+    st.success(info["msg"])
+    st.write(
+        f"Deseja abrir agora o **Relatório de Medidas de Segurança** do "
+        f"**Checklist #{info['id']}** (**{info['empresa']}**) para visualizar e baixar em PDF?"
+    )
+    c1, c2 = st.columns([1.5, 1.0])
+    with c1:
+        if st.button(
+            "📄 Abrir Relatório de Medidas",
+            type="primary",
+            width="stretch",
+            key=f"btn_modal_abrir_rel_chk_{info['id']}",
+        ):
+            cid = int(info["id"])
+            _fechar_modal_pos_salvar_checklist()
+            _limpar_estado_prefixo(f"chk_rel_{cid}")
+            st.session_state["chk_modo"] = "relatorio"
+            st.session_state["chk_editar_id_ativo"] = cid
+            st.rerun()
+    with c2:
+        if st.button("Agora não", width="stretch", key=f"btn_modal_fechar_rel_chk_{info['id']}"):
+            _fechar_modal_pos_salvar_checklist()
+            st.rerun()
+
+
+def _slug_arquivo(texto):
+    limpo = re.sub(r"[^A-Za-z0-9]+", "_", str(texto or "Empresa")).strip("_")
+    return limpo[:45] or "Empresa"
+
+
+def _renderizar_relatorio_checklist(chk_atual, modelo_atual, pode_editar=True):
+    chk_id = int(chk_atual["ID"])
+    empresa = str(chk_atual.get("Empresa") or "Empresa")
+    data_visita = str(chk_atual.get("Data") or "-")
+    prefixo = f"chk_rel_{chk_id}"
+
+    col_v1, col_v2, col_tit = st.columns([1.15, 0.95, 2.9], vertical_alignment="center")
+    with col_v1:
+        if st.button("⬅️ Voltar ao Checklist", width="stretch", key=f"{prefixo}_btn_voltar_ed"):
+            _limpar_estado_prefixo(prefixo)
+            st.session_state["chk_modo"] = "edicao"
+            st.session_state["chk_editar_id_ativo"] = chk_id
+            st.rerun()
+    with col_v2:
+        if st.button("📋 Listagem", width="stretch", key=f"{prefixo}_btn_voltar_lista"):
+            _limpar_estado_prefixo(prefixo)
+            st.session_state["chk_modo"] = "lista"
+            st.session_state["chk_editar_id_ativo"] = None
+            st.rerun()
+    with col_tit:
+        st.subheader(f"📄 Relatório de Medidas de Segurança — #{chk_id}")
+
+    chave_init = f"{prefixo}_inicializado"
+    chave_meds = f"{prefixo}_medidas"
+    chave_resp = f"{prefixo}_resp_aval"
+    chave_cons = f"{prefixo}_consideracoes"
+
+    if chave_init not in st.session_state:
+        salvo_dict = None
+        raw_rel = str(chk_atual.get("relatorio_medidas_json") or "").strip()
+        if raw_rel:
+            try:
+                parsed = json.loads(raw_rel)
+                if isinstance(parsed, dict) and isinstance(parsed.get("medidas"), list):
+                    salvo_dict = parsed
+            except Exception:
+                salvo_dict = None
+
+        if salvo_dict is not None:
+            medidas_base = salvo_dict.get("medidas") or []
+            resp_base = str(salvo_dict.get("responsavel_avaliacao") or "").strip() or (
+                str(chk_atual.get("Responsável Técnico") or "").strip() or "Equipe SegSerra"
+            )
+            cons_base = str(salvo_dict.get("consideracoes_finais") or "").strip() or montar_consideracoes_iniciais(
+                chk_atual.get("Observações")
+            )
+        else:
+            medidas_base = extrair_medidas_do_checklist(chk_atual, modelo_atual=modelo_atual)
+            resp_base = str(chk_atual.get("Responsável Técnico") or "").strip() or "Equipe SegSerra"
+            cons_base = montar_consideracoes_iniciais(chk_atual.get("Observações"))
+
+        st.session_state[chave_meds] = [
+            {
+                "uid": uuid.uuid4().hex[:8],
+                "medida": str(m.get("medida") or ""),
+                "responsavel": str(m.get("responsavel") or "Empresa"),
+                "prazo": str(m.get("prazo") or "A definir"),
+                "status": str(m.get("status") or "Pendente")
+                if str(m.get("status") or "Pendente") in STATUS_MEDIDA_OPCOES
+                else "Pendente",
+            }
+            for m in medidas_base
+        ]
+        st.session_state[chave_resp] = resp_base
+        st.session_state[chave_cons] = cons_base
+        st.session_state[chave_init] = True
+
+    medidas_lista = st.session_state[chave_meds]
+
+    st.caption(
+        f"**Empresa:** {empresa} · **Data da avaliação:** {data_visita} · "
+        f"**Itens no plano:** {sum(1 for m in medidas_lista if str(m.get('medida') or '').strip())} "
+        "(extraídos automaticamente das respostas **Não**, **Observações dos grupos** e **Não Conformidades**)."
+    )
+
+    # Personalização opcional antes de gerar o PDF
+    with st.expander("✏️ Personalizar Medidas, Prazos, Responsável e Considerações (opcional)", expanded=False):
+        resp_aval = st.text_input(
+            "Responsável pela avaliação",
+            key=chave_resp,
+            placeholder="Ex.: Equipe SegSerra",
+            disabled=not pode_editar,
+        )
+
+        st.markdown("**Plano de Medidas de Segurança**")
+        remover_idx = None
+        for idx_m, med in enumerate(medidas_lista):
+            muid = med["uid"]
+            k_med = f"{prefixo}_m_txt_{muid}"
+            k_res = f"{prefixo}_m_res_{muid}"
+            k_prz = f"{prefixo}_m_prz_{muid}"
+            k_sta = f"{prefixo}_m_sta_{muid}"
+            st.session_state.setdefault(k_med, med["medida"])
+            st.session_state.setdefault(k_res, med["responsavel"])
+            st.session_state.setdefault(k_prz, med["prazo"])
+            st.session_state.setdefault(k_sta, med["status"] if med["status"] in STATUS_MEDIDA_OPCOES else "Pendente")
+
+            cm1, cm2, cm3, cm4, cm5 = st.columns([2.8, 1.0, 0.95, 1.0, 0.4], vertical_alignment="bottom")
+            with cm1:
+                med["medida"] = st.text_input(
+                    f"Item {idx_m + 1:02d} — Medida",
+                    key=k_med,
+                    placeholder="Descreva a medida de segurança recomendada...",
+                    disabled=not pode_editar,
+                )
+            with cm2:
+                med["responsavel"] = st.text_input(
+                    "Responsável",
+                    key=k_res,
+                    label_visibility="visible" if idx_m == 0 else "collapsed",
+                    disabled=not pode_editar,
+                )
+            with cm3:
+                med["prazo"] = st.text_input(
+                    "Prazo",
+                    key=k_prz,
+                    label_visibility="visible" if idx_m == 0 else "collapsed",
+                    disabled=not pode_editar,
+                )
+            with cm4:
+                med["status"] = st.selectbox(
+                    "Status",
+                    STATUS_MEDIDA_OPCOES,
+                    key=k_sta,
+                    label_visibility="visible" if idx_m == 0 else "collapsed",
+                    disabled=not pode_editar,
+                )
+            with cm5:
+                if pode_editar and st.button("✖", key=f"{prefixo}_m_rem_{muid}", help="Remover medida", width="stretch"):
+                    remover_idx = idx_m
+
+        if remover_idx is not None:
+            medidas_lista.pop(remover_idx)
+            st.rerun()
+
+        if pode_editar and st.button("➕ Adicionar Medida", key=f"{prefixo}_btn_add_med"):
+            medidas_lista.append(
+                {
+                    "uid": uuid.uuid4().hex[:8],
+                    "medida": "",
+                    "responsavel": "Empresa",
+                    "prazo": "A definir",
+                    "status": "Pendente",
+                }
+            )
+            st.rerun()
+
+        consideracoes = st.text_area(
+            "3. Considerações Finais",
+            key=chave_cons,
+            height=150,
+            disabled=not pode_editar,
+        )
+
+    medidas_finais = [
+        {
+            "medida": str(m.get("medida") or "").strip(),
+            "responsavel": str(m.get("responsavel") or "Empresa").strip() or "Empresa",
+            "prazo": str(m.get("prazo") or "A definir").strip() or "A definir",
+            "status": str(m.get("status") or "Pendente").strip() or "Pendente",
+        }
+        for m in medidas_lista
+        if str(m.get("medida") or "").strip()
+    ]
+
+    html_relatorio = montar_html_relatorio_medidas(
+        razao_social=empresa,
+        data_visita=data_visita,
+        responsavel_avaliacao=resp_aval,
+        medidas=medidas_finais,
+        consideracoes_finais=consideracoes,
+    )
+    pdf_bytes = gerar_pdf_relatorio_medidas_bytes(
+        razao_social=empresa,
+        data_visita=data_visita,
+        responsavel_avaliacao=resp_aval,
+        medidas=medidas_finais,
+        consideracoes_finais=consideracoes,
+    )
+    nome_arquivo_pdf = f"Relatorio_Medidas_Seguranca_{chk_id}_{_slug_arquivo(empresa)}.pdf"
+
+    if pode_editar:
+        ca1, ca2, ca3 = st.columns([1.6, 1.4, 1.3])
+    else:
+        ca1 = st.container()
+        ca2 = None
+        ca3 = None
+
+    with ca1:
+        st.download_button(
+            "📄 Baixar Relatório em PDF",
+            data=pdf_bytes,
+            file_name=nome_arquivo_pdf,
+            mime="application/pdf",
+            type="primary",
+            width="stretch",
+            key=f"{prefixo}_btn_dl_pdf",
+        )
+    if ca2 is not None:
+        with ca2:
+            if st.button("💾 Salvar Ajustes do Relatório", width="stretch", key=f"{prefixo}_btn_salvar_rel"):
+                payload = {
+                    "responsavel_avaliacao": resp_aval.strip() or "Equipe SegSerra",
+                    "medidas": medidas_finais,
+                    "consideracoes_finais": consideracoes.strip(),
+                }
+                conn = conectar_db()
+                conn.execute(
+                    "UPDATE checklists_visita SET relatorio_medidas_json = ? WHERE id = ?",
+                    (json.dumps(payload, ensure_ascii=False), chk_id),
+                )
+                conn.commit()
+                conn.close()
+                st.toast("✅ Ajustes do relatório salvos com sucesso!")
+                st.success("✅ Ajustes do relatório salvos!")
+    if ca3 is not None:
+        with ca3:
+            if st.button("🔄 Recarregar do Checklist", width="stretch", key=f"{prefixo}_btn_recarregar"):
+                conn = conectar_db()
+                conn.execute(
+                    "UPDATE checklists_visita SET relatorio_medidas_json = '' WHERE id = ?",
+                    (chk_id,),
+                )
+                conn.commit()
+                conn.close()
+                _limpar_estado_prefixo(prefixo)
+                st.toast("🔄 Itens recarregados diretamente do checklist.")
+                st.rerun()
+
+    st.markdown("### 👁️ Pré-visualização do Relatório")
+    st.iframe(
+        html_relatorio,
+        height=960,
+        alt="Pré-visualização do Relatório de Medidas de Segurança",
+    )
+
+
 def _renderizar_formulario_checklist(
     df_clientes,
     modelo_atual,
@@ -366,9 +652,15 @@ def _renderizar_formulario_checklist(
     abrir_modal_exclusao = False
 
     if eh_edicao and pode_excluir:
-        col_voltar, col_titulo, col_del_topo = st.columns([1.2, 2.8, 1.2], vertical_alignment="center")
+        col_voltar, col_titulo, col_rel_topo, col_del_topo = st.columns(
+            [1.15, 2.25, 1.25, 1.15], vertical_alignment="center"
+        )
+    elif eh_edicao:
+        col_voltar, col_titulo, col_rel_topo = st.columns([1.2, 2.8, 1.3], vertical_alignment="center")
+        col_del_topo = None
     else:
         col_voltar, col_titulo = st.columns([1.2, 3.8], vertical_alignment="center")
+        col_rel_topo = None
         col_del_topo = None
 
     with col_voltar:
@@ -383,6 +675,14 @@ def _renderizar_formulario_checklist(
             st.subheader(f"✏️ Checklist #{chk_id} — {empresa_titulo}")
         else:
             st.subheader("📝 Novo Checklist de Visita Técnica")
+    if col_rel_topo is not None:
+        with col_rel_topo:
+            if st.button("📄 Relatório de Medidas", width="stretch", key=f"{prefixo}_btn_rel_topo"):
+                _fechar_modal_exclusao_checklist()
+                _limpar_estado_prefixo(f"chk_rel_{chk_id}")
+                st.session_state["chk_modo"] = "relatorio"
+                st.session_state["chk_editar_id_ativo"] = chk_id
+                st.rerun()
     if col_del_topo is not None:
         with col_del_topo:
             if st.button("🗑️ Excluir Checklist", width="stretch", key=f"{prefixo}_btn_pedir_del_topo"):
@@ -696,7 +996,7 @@ def _renderizar_formulario_checklist(
                                 respostas_json = ?, obs_grupos_json = ?,
                                 qtd_sim = ?, qtd_nao = ?, qtd_na = ?,
                                 observacoes_gerais = ?, modelo_snapshot_json = ?,
-                                nao_conformidades_json = ?
+                                nao_conformidades_json = ?, relatorio_medidas_json = ''
                             WHERE id = ?
                             """,
                             (
@@ -717,12 +1017,13 @@ def _renderizar_formulario_checklist(
                                 chk_id,
                             ),
                         )
+                        id_salvo = chk_id
                         msg_ok = (
                             f"✅ Checklist #{chk_id} ({cli_row['razao_social']}) atualizado! "
                             f"(Sim: {qtd_sim} | Não: {qtd_nao} | N.A.: {qtd_na})"
                         )
                     else:
-                        conn.execute(
+                        cur_ins = conn.execute(
                             """
                             INSERT INTO checklists_visita (
                                 cliente_id, data_visita, hora_inicio, hora_fim,
@@ -749,6 +1050,7 @@ def _renderizar_formulario_checklist(
                                 json.dumps(ncs_finais, ensure_ascii=False),
                             ),
                         )
+                        id_salvo = int(cur_ins.lastrowid) if cur_ins.lastrowid is not None else None
                         msg_ok = (
                             f"✅ Checklist salvo para '{cli_row['razao_social']}'! "
                             f"(Sim: {qtd_sim} | Não: {qtd_nao} | N.A.: {qtd_na})"
@@ -757,6 +1059,13 @@ def _renderizar_formulario_checklist(
                     conn.close()
 
                     _limpar_estado_prefixo(prefixo)
+                    if id_salvo is not None:
+                        _limpar_estado_prefixo(f"chk_rel_{id_salvo}")
+                        st.session_state["chk_pos_salvar_relatorio"] = {
+                            "id": id_salvo,
+                            "empresa": str(cli_row["razao_social"]),
+                            "msg": msg_ok,
+                        }
                     st.session_state["chk_modo"] = "lista"
                     st.session_state["chk_editar_id_ativo"] = None
                     st.session_state["msg_sucesso_checklist"] = msg_ok
@@ -823,7 +1132,8 @@ def renderizar_tela_checklist(pode_editar=True, pode_excluir=False):
                ch.obs_grupos_json,
                ch.observacoes_gerais AS "Observações",
                ch.modelo_snapshot_json,
-               ch.nao_conformidades_json
+               ch.nao_conformidades_json,
+               ch.relatorio_medidas_json
         FROM checklists_visita ch
         JOIN clientes c ON ch.cliente_id = c.id
         ORDER BY ch.id DESC
@@ -842,6 +1152,19 @@ def renderizar_tela_checklist(pode_editar=True, pode_excluir=False):
         )
         return
 
+    if st.session_state["chk_modo"] == "relatorio" and st.session_state.get("chk_editar_id_ativo") is not None:
+        id_ativo = int(st.session_state["chk_editar_id_ativo"])
+        df_um = df_hist[df_hist["ID"] == id_ativo]
+        if not df_um.empty:
+            _renderizar_relatorio_checklist(
+                chk_atual=dict(df_um.iloc[0]),
+                modelo_atual=modelo_atual,
+                pode_editar=pode_editar,
+            )
+            return
+        st.session_state["chk_modo"] = "lista"
+        st.session_state["chk_editar_id_ativo"] = None
+
     if st.session_state["chk_modo"] == "edicao" and st.session_state.get("chk_editar_id_ativo") is not None:
         id_ativo = int(st.session_state["chk_editar_id_ativo"])
         df_um = df_hist[df_hist["ID"] == id_ativo]
@@ -856,6 +1179,9 @@ def renderizar_tela_checklist(pode_editar=True, pode_excluir=False):
             return
         st.session_state["chk_modo"] = "lista"
         st.session_state["chk_editar_id_ativo"] = None
+
+    if st.session_state.get("chk_pos_salvar_relatorio"):
+        _modal_pos_salvar_relatorio_checklist()
 
     # --- TELA INICIAL: BOTÕES + LISTAGEM DE CHECKLISTS ---
     if pode_editar:

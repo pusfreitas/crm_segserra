@@ -964,6 +964,8 @@ def inicializar_db():
         cursor.execute("ALTER TABLE checklists_visita ADD COLUMN modelo_snapshot_json TEXT DEFAULT ''")
     if "nao_conformidades_json" not in colunas_chk:
         cursor.execute("ALTER TABLE checklists_visita ADD COLUMN nao_conformidades_json TEXT DEFAULT '[]'")
+    if "relatorio_medidas_json" not in colunas_chk:
+        cursor.execute("ALTER TABLE checklists_visita ADD COLUMN relatorio_medidas_json TEXT DEFAULT ''")
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS configuracoes_sistema (
