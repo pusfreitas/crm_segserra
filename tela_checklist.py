@@ -1,58 +1,28 @@
 import json
-import streamlit as st
-import streamlit.components.v1 as components
-import pandas as pd
+import uuid
 from datetime import date, time, timedelta, datetime
-from database import conectar_db, ITENS_CHECKLIST_SST
+import pandas as pd
+import streamlit as st
+from database import (
+    conectar_db,
+    obter_modelo_checklist,
+    obter_modelo_checklist_padrao,
+    salvar_modelo_checklist,
+)
+from utils import converter_str_data, converter_str_hora, formatar_cnpj
 
 OPCOES_RESPOSTA = ["Sim", "Não", "Não aplicável"]
-
-GRUPOS_CHECKLIST_SST = [
-    ("1", "PGR e Inventário de Riscos", ["1.1", "1.2", "1.3"]),
-    ("2", "CIPA / Representação", ["2.1"]),
-    ("3", "EPIs e Controle de Entrega", ["3.1", "3.2", "3.3"]),
-    ("4", "PCMSO e Exames Ocupacionais", ["4.1", "4.2", "4.3"]),
-    ("5", "Avaliações, Riscos e FISPQ/FDS", ["5.1", "5.2", "5.3", "5.4"]),
-    ("6", "Instalações Elétricas", ["6.1", "6.2", "6.3", "6.4", "6.5", "6.6"]),
-    ("7", "Empilhadeiras e Movimentação", ["7.1", "7.2", "7.3", "7.4", "7.5", "7.6", "7.7"]),
-    ("8", "Máquinas e Equipamentos (NR-12)", ["8.1", "8.2", "8.3", "8.4", "8.5", "8.6", "8.7", "8.8", "8.9", "8.10", "8.11"]),
-    ("9", "Vasos de Pressão e Compressores", ["9.1", "9.2"]),
-    ("10", "LTIP (Insalubridade e Periculosidade)", ["10.1"]),
-    ("11", "Inflamáveis e Combustíveis", ["11.1", "11.2", "11.3", "11.4", "11.5", "11.6"]),
-]
+ROTULOS_RESPOSTA = {
+    "Sim": "S · Sim",
+    "Não": "N · Não",
+    "Não aplicável": "N.A.",
+}
 
 
-def _resetar_selecao_tabela_checklist():
-    st.session_state.tabela_checklist_nonce = int(st.session_state.get("tabela_checklist_nonce", 0)) + 1
-    st.session_state.checklist_selecionado_id = None
-
-
-def _focar_primeiro_campo_checklist():
-    components.html(
-        """
-        <script>
-        (function() {
-            const doc = window.parent.document;
-            const anchor = doc.getElementById("ancora_novo_checklist");
-            if (anchor) {
-                anchor.scrollIntoView({ behavior: "smooth", block: "start" });
-            }
-            setTimeout(() => {
-                const container = anchor ? anchor.parentElement : doc;
-                const inputs = container.querySelectorAll('div[data-baseweb="select"] input, input, textarea');
-                for (const el of inputs) {
-                    const rect = el.getBoundingClientRect();
-                    if (rect.width > 0 && rect.height > 0 && !el.disabled) {
-                        el.focus();
-                        break;
-                    }
-                }
-            }, 120);
-        })();
-        </script>
-        """,
-        height=0,
-    )
+def _limpar_estado_prefixo(prefixo):
+    chaves = [k for k in list(st.session_state.keys()) if str(k).startswith(f"{prefixo}_")]
+    for k in chaves:
+        del st.session_state[k]
 
 
 def _validar_intervalo_horario(hora_de, hora_ate):
@@ -66,280 +36,390 @@ def _validar_intervalo_horario(hora_de, hora_ate):
     return True, ""
 
 
-def _renderizar_itens_verificacao(mapa_perguntas):
-    st.markdown("#### Itens de Verificação em Campo")
+def _sugerir_proximo_codigo(perguntas, idx_grupo):
+    """Gera o próximo código sugerido (ex.: 1.4 ou 15.7) com base nas perguntas do grupo."""
+    if perguntas:
+        ultimo = str(perguntas[-1].get("codigo") or "").strip()
+        if "." in ultimo:
+            pref, suf = ultimo.rsplit(".", 1)
+            if suf.isdigit():
+                return f"{pref}.{int(suf) + 1}"
+    return f"{idx_grupo + 1}.{len(perguntas) + 1}"
+
+
+def _garantir_uids_modelo(grupos):
+    normalizados = []
+    for g_idx, g in enumerate(grupos or []):
+        gid = str(g.get("id") or f"grp_{uuid.uuid4().hex[:6]}")
+        titulo = str(g.get("titulo") or f"Grupo {g_idx + 1}").strip()
+        ativo = bool(g.get("ativo", True))
+        pergs = []
+        for p_idx, p in enumerate(g.get("perguntas") or []):
+            pergs.append(
+                {
+                    "uid": str(p.get("uid") or uuid.uuid4().hex[:8]),
+                    "codigo": str(p.get("codigo") or f"{g_idx + 1}.{p_idx + 1}").strip(),
+                    "texto": str(p.get("texto") or "").strip(),
+                }
+            )
+        normalizados.append(
+            {
+                "uid": str(g.get("uid") or uuid.uuid4().hex[:8]),
+                "id": gid,
+                "titulo": titulo,
+                "ativo": ativo,
+                "perguntas": pergs,
+            }
+        )
+    return normalizados
+
+
+def _limpar_uids_para_salvar(grupos):
+    saida = []
+    for g in grupos:
+        titulo = str(g.get("titulo") or "").strip()
+        if not titulo:
+            continue
+        pergs_limpas = []
+        for p in g.get("perguntas") or []:
+            txt = str(p.get("texto") or "").strip()
+            cod = str(p.get("codigo") or "").strip()
+            if txt:
+                pergs_limpas.append({"codigo": cod or "Item", "texto": txt})
+        saida.append(
+            {
+                "id": str(g.get("id") or f"grp_{uuid.uuid4().hex[:6]}"),
+                "titulo": titulo,
+                "ativo": bool(g.get("ativo", True)),
+                "perguntas": pergs_limpas,
+            }
+        )
+    return saida
+
+
+def _resolver_grupos_checklist(chk_atual, modelo_atual, respostas_salvas):
+    """Determina os grupos/perguntas a exibir: usa o snapshot salvo (na edição) ou o modelo ativo atual."""
+    grupos_base = None
+    if chk_atual is not None:
+        raw_snap = str(chk_atual.get("modelo_snapshot_json") or "").strip()
+        if raw_snap:
+            try:
+                parsed = json.loads(raw_snap)
+                if isinstance(parsed, list) and parsed:
+                    grupos_base = parsed
+            except Exception:
+                grupos_base = None
+
+    if grupos_base is None:
+        grupos_base = [g for g in modelo_atual if g.get("ativo", True) and (g.get("perguntas") or [])]
+
+    grupos = _garantir_uids_modelo(grupos_base)
+
+    # Preserva respostas legadas cujos códigos não estejam mais no modelo
+    if respostas_salvas:
+        codigos_presentes = {
+            p["codigo"]
+            for g in grupos
+            for p in g.get("perguntas") or []
+        }
+        extras = [
+            {"uid": uuid.uuid4().hex[:8], "codigo": str(cod), "texto": f"Item {cod} (registro anterior)"}
+            for cod in respostas_salvas.keys()
+            if str(cod) not in codigos_presentes
+        ]
+        if extras:
+            grupos.append(
+                {
+                    "uid": uuid.uuid4().hex[:8],
+                    "id": "legado_extra",
+                    "titulo": "Outros Itens (Registro Anterior)",
+                    "ativo": True,
+                    "perguntas": extras,
+                }
+            )
+    return grupos
+
+
+def _renderizar_editor_modelo_checklist():
+    prefixo = "chk_mod"
+    col_voltar, col_titulo, col_rest = st.columns([1.2, 2.8, 1.3], vertical_alignment="center")
+    with col_voltar:
+        if st.button("⬅️ Voltar para Listagem", width="stretch", key=f"{prefixo}_btn_voltar"):
+            _limpar_estado_prefixo(prefixo)
+            st.session_state.pop("chk_modelo_rascunho", None)
+            st.session_state["chk_modo"] = "lista"
+            st.rerun()
+    with col_titulo:
+        st.subheader("⚙️ Modelo de Questionário (Grupos e Perguntas)")
+    with col_rest:
+        if st.button("🔄 Restaurar Padrão", width="stretch", key=f"{prefixo}_btn_restaurar"):
+            _limpar_estado_prefixo(prefixo)
+            st.session_state["chk_modelo_rascunho"] = _garantir_uids_modelo(obter_modelo_checklist_padrao())
+            st.toast("Modelo padrão SegSerra carregado no editor. Clique em Salvar Modelo para aplicar.")
+            st.rerun()
+
     st.caption(
-        "Marque **Sim**, **Não** ou **Não aplicável** para cada item. "
-        "Clique em **Observações do grupo** abaixo de cada bloco apenas quando quiser anotar algo."
+        "Edite títulos, adicione/exclua grupos ou perguntas, reordene os blocos e clique em **Salvar Modelo do Questionário**. "
+        "Checklists já emitidos mantêm o histórico original intacto."
     )
 
-    respostas_dict = {}
-    obs_grupos_dict = {}
-    codigos_mapeados = set()
+    if "chk_modelo_rascunho" not in st.session_state:
+        st.session_state["chk_modelo_rascunho"] = _garantir_uids_modelo(obter_modelo_checklist())
 
-    for grp_cod, grp_titulo, lista_cods in GRUPOS_CHECKLIST_SST:
-        st.markdown(f"**Grupo {grp_cod} — {grp_titulo}**")
-        for codigo in lista_cods:
-            if codigo not in mapa_perguntas:
-                continue
-            codigos_mapeados.add(codigo)
-            pergunta = mapa_perguntas[codigo]
-            col_item, col_resp = st.columns([3.4, 1.6])
-            with col_item:
-                st.markdown(f"**{codigo}** — {pergunta}")
-            with col_resp:
-                escolha = st.radio(
-                    f"Resposta {codigo}",
-                    OPCOES_RESPOSTA,
-                    horizontal=True,
-                    key=f"chk_{codigo}",
-                    label_visibility="collapsed"
-                )
-                respostas_dict[codigo] = escolha
+    grupos = st.session_state["chk_modelo_rascunho"]
 
-        with st.expander(f"📝 Observações do Grupo {grp_cod} ({lista_cods[0]} a {lista_cods[-1]})", expanded=False):
-            obs_grp_val = st.text_area(
-                f"Observações — Grupo {grp_cod}",
-                key=f"obs_grp_{grp_cod}",
-                height=75,
-                placeholder="Escreva aqui observações específicas deste grupo (opcional)..."
+    # Adicionar novo grupo
+    novo_grp_key = f"{prefixo}_novo_grupo_titulo"
+    if st.session_state.pop(f"{prefixo}_limpar_novo_grupo", False):
+        st.session_state[novo_grp_key] = ""
+
+    with st.container(border=True):
+        c_ng1, c_ng2 = st.columns([3.2, 1.3], vertical_alignment="bottom")
+        with c_ng1:
+            novo_grupo_tit = st.text_input(
+                "Novo Grupo de Verificação",
+                placeholder="Ex.: NR-17 – ERGONOMIA",
+                key=novo_grp_key,
             )
-            obs_grupos_dict[grp_cod] = obs_grp_val.strip()
+        with c_ng2:
+            if st.button("➕ Adicionar Grupo", width="stretch", key=f"{prefixo}_btn_add_grupo"):
+                if not novo_grupo_tit.strip():
+                    st.warning("Informe o título do novo grupo.")
+                else:
+                    novo_idx = len(grupos) + 1
+                    grupos.append(
+                        {
+                            "uid": uuid.uuid4().hex[:8],
+                            "id": f"grp_{uuid.uuid4().hex[:6]}",
+                            "titulo": novo_grupo_tit.strip(),
+                            "ativo": True,
+                            "perguntas": [
+                                {
+                                    "uid": uuid.uuid4().hex[:8],
+                                    "codigo": f"{novo_idx}.1",
+                                    "texto": "",
+                                }
+                            ],
+                        }
+                    )
+                    st.session_state[f"{prefixo}_limpar_novo_grupo"] = True
+                    st.rerun()
 
-    itens_restantes = [(cod, perg) for cod, perg in ITENS_CHECKLIST_SST if cod not in codigos_mapeados]
-    if itens_restantes:
-        st.markdown("**Outros Itens**")
-        for codigo, pergunta in itens_restantes:
-            col_item, col_resp = st.columns([3.4, 1.6])
-            with col_item:
-                st.markdown(f"**{codigo}** — {pergunta}")
-            with col_resp:
-                escolha = st.radio(
-                    f"Resposta {codigo}",
-                    OPCOES_RESPOSTA,
-                    horizontal=True,
-                    key=f"chk_{codigo}",
-                    label_visibility="collapsed"
-                )
-                respostas_dict[codigo] = escolha
+    total_perguntas = sum(len(g.get("perguntas") or []) for g in grupos)
+    ativos_cnt = sum(1 for g in grupos if g.get("ativo", True))
+    st.caption(f"**{len(grupos)} grupo(s)** ({ativos_cnt} ativo(s)) · **{total_perguntas} pergunta(s)** no modelo.")
 
-    return respostas_dict, obs_grupos_dict
+    acao_pendente = None
 
+    for g_idx, grp in enumerate(grupos):
+        guid = grp["uid"]
+        tit_key = f"{prefixo}_gtit_{guid}"
+        atv_key = f"{prefixo}_gatv_{guid}"
+        st.session_state.setdefault(tit_key, grp["titulo"])
+        st.session_state.setdefault(atv_key, bool(grp.get("ativo", True)))
 
-def _renderizar_detalhes_checklist_selecionado(row_h, mapa_perguntas):
+        status_ico = "🟢" if st.session_state[atv_key] else "⚪"
+        titulo_exp = st.session_state[tit_key] or f"Grupo #{g_idx + 1}"
+        with st.expander(
+            f"{status_ico} {titulo_exp} ({len(grp['perguntas'])} pergunta(s))",
+            expanded=False,
+        ):
+            cg1, cg2, cg3, cg4, cg5 = st.columns([3.0, 0.9, 0.45, 0.45, 0.9], vertical_alignment="bottom")
+            with cg1:
+                grp["titulo"] = st.text_input("Título do Grupo", key=tit_key)
+            with cg2:
+                grp["ativo"] = st.toggle("Ativo", key=atv_key)
+            with cg3:
+                if st.button("⬆️", key=f"{prefixo}_up_{guid}", disabled=g_idx == 0, help="Mover grupo para cima", width="stretch"):
+                    acao_pendente = ("subir_grupo", g_idx)
+            with cg4:
+                if st.button("⬇️", key=f"{prefixo}_dn_{guid}", disabled=g_idx == len(grupos) - 1, help="Mover grupo para baixo", width="stretch"):
+                    acao_pendente = ("descer_grupo", g_idx)
+            with cg5:
+                if st.button("🗑️ Grupo", key=f"{prefixo}_delg_{guid}", disabled=len(grupos) <= 1, width="stretch"):
+                    acao_pendente = ("excluir_grupo", g_idx)
+
+            st.markdown("**Perguntas deste grupo**")
+            pergs = grp["perguntas"]
+            for p_idx, perg in enumerate(pergs):
+                puid = perg["uid"]
+                cod_key = f"{prefixo}_pcod_{puid}"
+                txt_key = f"{prefixo}_ptxt_{puid}"
+                st.session_state.setdefault(cod_key, perg["codigo"])
+                st.session_state.setdefault(txt_key, perg["texto"])
+
+                cp1, cp2, cp3 = st.columns([0.9, 4.2, 0.5], vertical_alignment="bottom")
+                with cp1:
+                    perg["codigo"] = st.text_input(
+                        "Item",
+                        key=cod_key,
+                        label_visibility="visible" if p_idx == 0 else "collapsed",
+                    )
+                with cp2:
+                    perg["texto"] = st.text_input(
+                        "Pergunta / Verificação",
+                        key=txt_key,
+                        placeholder="Digite a pergunta de verificação...",
+                        label_visibility="visible" if p_idx == 0 else "collapsed",
+                    )
+                with cp3:
+                    if st.button("✖", key=f"{prefixo}_delp_{puid}", help="Remover pergunta", width="stretch"):
+                        acao_pendente = ("excluir_pergunta", g_idx, p_idx)
+
+            if st.button("➕ Adicionar Pergunta", key=f"{prefixo}_addp_{guid}"):
+                acao_pendente = ("adicionar_pergunta", g_idx)
+
+    if acao_pendente is not None:
+        tipo_ac = acao_pendente[0]
+        if tipo_ac == "subir_grupo":
+            i = acao_pendente[1]
+            grupos[i - 1], grupos[i] = grupos[i], grupos[i - 1]
+        elif tipo_ac == "descer_grupo":
+            i = acao_pendente[1]
+            grupos[i + 1], grupos[i] = grupos[i], grupos[i + 1]
+        elif tipo_ac == "excluir_grupo":
+            grupos.pop(acao_pendente[1])
+        elif tipo_ac == "excluir_pergunta":
+            grupos[acao_pendente[1]]["perguntas"].pop(acao_pendente[2])
+        elif tipo_ac == "adicionar_pergunta":
+            g_i = acao_pendente[1]
+            prox_cod = _sugerir_proximo_codigo(grupos[g_i]["perguntas"], g_i)
+            grupos[g_i]["perguntas"].append(
+                {"uid": uuid.uuid4().hex[:8], "codigo": prox_cod, "texto": ""}
+            )
+        st.rerun()
+
     st.divider()
-    with st.container(border=True):
-        col_t, col_fechar = st.columns([3.5, 1.0])
-        with col_t:
-            horario_txt = f" ({row_h['De'] or ''} às {row_h['Até'] or ''})" if (row_h.get("De") or row_h.get("Até")) else ""
-            st.subheader(f"📄 Checklist #{row_h['ID']} — {row_h['Empresa']} | {row_h['Data']}{horario_txt}")
-        with col_fechar:
-            st.write("")
-            if st.button("Fechar", key="btn_fechar_detalhe_chk", use_container_width=True):
-                _resetar_selecao_tabela_checklist()
-                st.rerun()
-
-        m1, m2, m3, m4 = st.columns(4)
-        with m1:
-            st.metric("Responsável Técnico", row_h.get("Responsável Técnico") or "—")
-        with m2:
-            st.metric("✅ Sim", int(row_h.get("Sim") or 0))
-        with m3:
-            st.metric("⚠️ Não (Pendências)", int(row_h.get("Não (Pendências)") or 0))
-        with m4:
-            st.metric("➖ N/A", int(row_h.get("N/A") or 0))
-
-        if (row_h.get("Acompanhantes") or "").strip():
-            st.markdown(f"**Acompanhantes na visita:** {row_h['Acompanhantes']}")
-
-        try:
-            dados_resp = json.loads(row_h.get("respostas_json") or "{}")
-        except Exception:
-            dados_resp = {}
-
-        try:
-            dados_obs_grp = json.loads(row_h.get("obs_grupos_json") or "{}")
-        except Exception:
-            dados_obs_grp = {}
-
-        pendencias = [
-            f"• **{cod}** — {mapa_perguntas.get(cod, '')}"
-            for cod, val in dados_resp.items() if val == "Não"
-        ]
-        if pendencias:
-            st.warning("**Itens assinalados como 'Não' (Pendências):**\n\n" + "\n".join(pendencias))
+    if st.button("💾 Salvar Modelo do Questionário", type="primary", width="stretch", key=f"{prefixo}_btn_salvar_modelo"):
+        grupos_limpos = _limpar_uids_para_salvar(grupos)
+        qtd_pergs_validas = sum(len(g["perguntas"]) for g in grupos_limpos)
+        if not grupos_limpos or qtd_pergs_validas == 0:
+            st.error("O modelo precisa ter pelo menos um grupo com uma pergunta preenchida.")
         else:
-            st.success("Nenhum item marcado como 'Não' neste checklist.")
-
-        obs_preenchidas = [
-            f"• **Grupo {grp_cod}:** {txt}"
-            for grp_cod, txt in dados_obs_grp.items() if str(txt or "").strip()
-        ]
-        if obs_preenchidas:
-            st.info("**Observações registradas por grupo:**\n\n" + "\n".join(obs_preenchidas))
-
-        if (row_h.get("Observações") or "").strip():
-            st.markdown(f"**Observações Gerais:**\n\n{row_h['Observações']}")
+            salvar_modelo_checklist(grupos_limpos)
+            _limpar_estado_prefixo(prefixo)
+            st.session_state.pop("chk_modelo_rascunho", None)
+            st.session_state["chk_modo"] = "lista"
+            st.session_state["msg_sucesso_checklist"] = (
+                f"✅ Modelo de questionário salvo ({len(grupos_limpos)} grupo(s) e {qtd_pergs_validas} pergunta(s))!"
+            )
+            st.rerun()
 
 
-def renderizar_tela_checklist():
-    st.title("✅ Checklist de Visita Técnica (SST)")
+def _renderizar_formulario_checklist(
+    df_clientes,
+    modelo_atual,
+    pode_editar=True,
+    pode_excluir=False,
+    chk_atual=None,
+):
+    eh_edicao = chk_atual is not None
+    chk_id = int(chk_atual["ID"]) if eh_edicao else None
+    prefixo = f"chk_ed_{chk_id}" if eh_edicao else "chk_novo"
 
-    if "msg_sucesso_checklist" in st.session_state:
-        st.success(st.session_state.msg_sucesso_checklist)
-        st.toast(st.session_state.msg_sucesso_checklist)
-        del st.session_state.msg_sucesso_checklist
-
-    if "exibir_form_novo_checklist" not in st.session_state:
-        st.session_state.exibir_form_novo_checklist = False
-
-    if "exibir_itens_verificacao" not in st.session_state:
-        st.session_state.exibir_itens_verificacao = False
-
-    if "checklist_selecionado_id" not in st.session_state:
-        st.session_state.checklist_selecionado_id = None
-
-    if "tabela_checklist_nonce" not in st.session_state:
-        st.session_state.tabela_checklist_nonce = 0
-
-    conn = conectar_db()
-    df_clientes = pd.read_sql_query("""
-        SELECT id, cnpj, razao_social, cidade, uf
-        FROM clientes
-        ORDER BY razao_social
-    """, conn)
-
-    df_hist = pd.read_sql_query("""
-        SELECT ch.id AS "ID", ch.data_visita AS "Data",
-               ch.hora_inicio AS "De", ch.hora_fim AS "Até",
-               c.razao_social AS "Empresa",
-               ch.responsavel_tecnico AS "Responsável Técnico",
-               ch.pessoas_acompanhamento AS "Acompanhantes",
-               ch.qtd_sim AS "Sim", ch.qtd_nao AS "Não (Pendências)", ch.qtd_na AS "N/A",
-               ch.respostas_json, ch.obs_grupos_json, ch.observacoes_gerais AS "Observações"
-        FROM checklists_visita ch
-        JOIN clientes c ON ch.cliente_id = c.id
-        ORDER BY ch.id DESC
-    """, conn)
-    conn.close()
-
-    mapa_perguntas = {cod: perg for cod, perg in ITENS_CHECKLIST_SST}
-
-    with st.container(border=True):
-        col_tit, col_btn_novo = st.columns([3.2, 1.3])
-        with col_tit:
-            st.subheader("📋 Checklists Emitidos")
-        with col_btn_novo:
-            st.write("")
-            if not st.session_state.exibir_form_novo_checklist:
-                if st.button("➕ Novo Checklist", type="primary", use_container_width=True, key="btn_abrir_novo_chk"):
-                    _resetar_selecao_tabela_checklist()
-                    st.session_state.exibir_form_novo_checklist = True
-                    st.session_state.exibir_itens_verificacao = False
-                    st.session_state.focar_novo_checklist = True
-                    st.rerun()
-            else:
-                if st.button("✖️ Ocultar Formulário", use_container_width=True, key="btn_fechar_novo_chk"):
-                    st.session_state.exibir_form_novo_checklist = False
-                    st.session_state.focar_novo_checklist = False
-                    st.rerun()
-
-        if df_hist.empty:
-            st.info("Nenhum checklist de visita técnica emitido até o momento. Clique em 'Novo Checklist' para iniciar.")
+    col_voltar, col_titulo = st.columns([1.2, 3.8], vertical_alignment="center")
+    with col_voltar:
+        if st.button("⬅️ Voltar para Listagem", width="stretch", key=f"{prefixo}_btn_voltar"):
+            _limpar_estado_prefixo(prefixo)
+            st.session_state["chk_modo"] = "lista"
+            st.session_state["chk_editar_id_ativo"] = None
+            st.rerun()
+    with col_titulo:
+        if eh_edicao:
+            st.subheader(f"✏️ Checklist #{chk_id} — {chk_atual.get('Empresa') or 'Cliente'}")
         else:
-            f1, f2, f3 = st.columns([2.0, 1.6, 1.3])
-            with f1:
-                empresas_op = ["Todas"] + sorted([
-                    e for e in df_hist["Empresa"].dropna().astype(str).unique() if e
-                ])
-                emp_filtro = st.selectbox("Filtrar por Empresa", empresas_op, key="filtro_chk_empresa")
-            with f2:
-                resps_op = ["Todos"] + sorted([
-                    r for r in df_hist["Responsável Técnico"].dropna().astype(str).unique() if r
-                ])
-                resp_filtro = st.selectbox("Filtrar por Responsável Técnico", resps_op, key="filtro_chk_resp")
-            with f3:
-                pend_filtro = st.selectbox(
-                    "Pendências ('Não')",
-                    ["Todos", "Com Pendências (> 0)", "Sem Pendências (0)"],
-                    key="filtro_chk_pend"
-                )
+            st.subheader("📝 Novo Checklist de Visita Técnica")
 
-            df_view = df_hist.copy()
-            if emp_filtro != "Todas":
-                df_view = df_view[df_view["Empresa"] == emp_filtro]
-            if resp_filtro != "Todos":
-                df_view = df_view[df_view["Responsável Técnico"] == resp_filtro]
-            if pend_filtro == "Com Pendências (> 0)":
-                df_view = df_view[df_view["Não (Pendências)"].fillna(0) > 0]
-            elif pend_filtro == "Sem Pendências (0)":
-                df_view = df_view[df_view["Não (Pendências)"].fillna(0) == 0]
-
-            if df_view.empty:
-                st.info("Nenhum checklist encontrado com os filtros selecionados.")
-            else:
-                st.caption("Clique em uma linha da tabela para abrir e visualizar o checklist emitido.")
-                df_tab_chk = df_view[[
-                    "ID", "Data", "De", "Até", "Empresa", "Responsável Técnico",
-                    "Acompanhantes", "Sim", "Não (Pendências)", "N/A", "Observações"
-                ]].reset_index(drop=True)
-
-                nonce_chk = int(st.session_state.get("tabela_checklist_nonce", 0))
-                evento_chk = st.dataframe(
-                    df_tab_chk,
-                    use_container_width=True,
-                    hide_index=True,
-                    height=380,
-                    on_select="rerun",
-                    selection_mode="single-row",
-                    key=f"tabela_checklists_emitidos_{nonce_chk}"
-                )
-
-                linhas_chk = evento_chk.selection.rows if (evento_chk and evento_chk.selection) else []
-                if linhas_chk and len(df_tab_chk) > 0:
-                    idx_chk = int(linhas_chk[0])
-                    if 0 <= idx_chk < len(df_tab_chk):
-                        id_chk_tab = int(df_tab_chk.iloc[idx_chk]["ID"])
-                        if st.session_state.get("checklist_selecionado_id") != id_chk_tab:
-                            st.session_state.checklist_selecionado_id = id_chk_tab
-                            st.session_state.exibir_form_novo_checklist = False
-
-    if st.session_state.get("checklist_selecionado_id") and not df_hist.empty:
-        corresp = df_hist[df_hist["ID"] == int(st.session_state.checklist_selecionado_id)]
-        if not corresp.empty:
-            _renderizar_detalhes_checklist_selecionado(dict(corresp.iloc[0]), mapa_perguntas)
-
-    if not st.session_state.exibir_form_novo_checklist:
-        return
-
-    if df_clientes.empty:
+    if not eh_edicao and df_clientes.empty:
         st.warning("Cadastre pelo menos uma empresa na aba de Clientes antes de preencher o checklist.")
         return
 
+    if eh_edicao and not pode_editar:
+        st.info("Seu perfil possui permissão apenas de visualização para checklists já emitidos.")
+
     opcoes_cli = {
-        f"{r['razao_social']} | CNPJ: {r['cnpj']} ({r['cidade'] or '-'}/{r['uf'] or '-'})": r
+        f"{r['razao_social']} | CNPJ: {formatar_cnpj(r['cnpj'])} ({r['cidade'] or '-'}/{r['uf'] or '-'})": dict(r)
         for _, r in df_clientes.iterrows()
     }
+
+    cli_lbl_ini = next(iter(opcoes_cli.keys()), None)
+    if eh_edicao:
+        cid_chk = chk_atual.get("cliente_id")
+        encontrado = None
+        for k_cli, info_cli in opcoes_cli.items():
+            if cid_chk is not None and int(info_cli["id"]) == int(cid_chk):
+                encontrado = k_cli
+                break
+        if encontrado is None:
+            fb_lbl = f"{chk_atual.get('Empresa') or 'Cliente'}"
+            opcoes_cli[fb_lbl] = {"id": cid_chk, "razao_social": chk_atual.get("Empresa") or "Cliente"}
+            encontrado = fb_lbl
+        cli_lbl_ini = encontrado
+
+    chaves_cli = list(opcoes_cli.keys())
+    cli_key = f"{prefixo}_cli"
+    if cli_key not in st.session_state or st.session_state[cli_key] not in chaves_cli:
+        st.session_state[cli_key] = cli_lbl_ini
+
+    dt_key = f"{prefixo}_data"
+    hde_key = f"{prefixo}_hora_de"
+    hate_key = f"{prefixo}_hora_ate"
+    resp_key = f"{prefixo}_resp"
+    acomp_key = f"{prefixo}_acomp"
+    obs_gerais_key = f"{prefixo}_obs_gerais"
+
     resp_padrao = st.session_state.get("nome_usuario") or st.session_state.get("usuario_atual") or "Administrador"
+    if eh_edicao:
+        st.session_state.setdefault(dt_key, converter_str_data(chk_atual.get("Data")) or date.today())
+        st.session_state.setdefault(hde_key, converter_str_hora(chk_atual.get("De"), time(9, 0)))
+        st.session_state.setdefault(hate_key, converter_str_hora(chk_atual.get("Até"), time(10, 30)))
+        st.session_state.setdefault(resp_key, str(chk_atual.get("Responsável Técnico") or resp_padrao))
+        st.session_state.setdefault(acomp_key, str(chk_atual.get("Acompanhantes") or ""))
+        st.session_state.setdefault(obs_gerais_key, str(chk_atual.get("Observações") or ""))
+    else:
+        st.session_state.setdefault(dt_key, date.today())
+        st.session_state.setdefault(hde_key, time(9, 0))
+        st.session_state.setdefault(hate_key, time(10, 30))
+        st.session_state.setdefault(resp_key, resp_padrao)
+        st.session_state.setdefault(acomp_key, "")
+        st.session_state.setdefault(obs_gerais_key, "")
 
-    st.divider()
+    respostas_salvas = {}
+    obs_grupos_salvas = {}
+    ncs_salvas = []
+    if eh_edicao:
+        try:
+            respostas_salvas = json.loads(chk_atual.get("respostas_json") or "{}")
+        except Exception:
+            respostas_salvas = {}
+        try:
+            obs_grupos_salvas = json.loads(chk_atual.get("obs_grupos_json") or "{}")
+        except Exception:
+            obs_grupos_salvas = {}
+        try:
+            ncs_salvas = json.loads(chk_atual.get("nao_conformidades_json") or "[]")
+        except Exception:
+            ncs_salvas = []
+
+    grupos_key = f"{prefixo}_grupos_ativo"
+    if grupos_key not in st.session_state:
+        st.session_state[grupos_key] = _resolver_grupos_checklist(chk_atual, modelo_atual, respostas_salvas)
+    grupos_exec = st.session_state[grupos_key]
+
     with st.container(border=True):
-        st.markdown('<div id="ancora_novo_checklist"></div>', unsafe_allow_html=True)
-        st.subheader("Novo Checklist de Visita Técnica")
-
         c1, c2 = st.columns([2.5, 1.2])
         with c1:
-            cli_lbl = st.selectbox("Empresa / Cliente *", list(opcoes_cli.keys()), key="chk_form_cli")
+            cli_lbl = st.selectbox("Empresa / Cliente *", chaves_cli, key=cli_key, disabled=not pode_editar)
         with c2:
-            dt_visita = st.date_input("Data da Visita *", value=date.today(), key="chk_form_data")
+            dt_visita = st.date_input("Data da Visita *", key=dt_key, format="DD/MM/YYYY", disabled=not pode_editar)
 
         h1, h2, h3 = st.columns([1.0, 1.0, 2.2])
         with h1:
-            hora_de = st.time_input("Horário - De *", value=time(9, 0), step=timedelta(minutes=15), key="chk_form_hora_de")
+            hora_de = st.time_input("Horário - De *", step=timedelta(minutes=15), key=hde_key, disabled=not pode_editar)
         with h2:
-            hora_ate = st.time_input("Horário - Até *", value=time(10, 30), step=timedelta(minutes=15), key="chk_form_hora_ate")
+            hora_ate = st.time_input("Horário - Até *", step=timedelta(minutes=15), key=hate_key, disabled=not pode_editar)
         with h3:
-            responsavel_tec = st.text_input("Responsável Técnico *", value=resp_padrao, key="chk_form_resp")
+            responsavel_tec = st.text_input("Responsável Técnico *", key=resp_key, disabled=not pode_editar)
 
         horario_ok, msg_horario = _validar_intervalo_horario(hora_de, hora_ate)
         if not horario_ok:
@@ -348,83 +428,464 @@ def renderizar_tela_checklist():
         pessoas_acompanhamento = st.text_input(
             "Pessoas com quem conversamos / acompanharam a visita",
             placeholder="Ex: João Silva (Gerente Industrial), Maria Souza (RH / Segurança)",
-            key="chk_form_acomp"
+            key=acomp_key,
+            disabled=not pode_editar,
         )
 
-        st.divider()
-        col_add_it, col_hide_it, _ = st.columns([1.7, 1.5, 2.0])
-        with col_add_it:
-            if not st.session_state.exibir_itens_verificacao:
-                if st.button("➕ Mostrar Itens de Verificação", type="primary", use_container_width=True, key="btn_add_itens_chk"):
-                    st.session_state.exibir_itens_verificacao = True
-                    st.rerun()
-        with col_hide_it:
-            if st.session_state.exibir_itens_verificacao:
-                if st.button("➖ Ocultar Itens de Verificação", use_container_width=True, key="btn_hide_itens_chk"):
-                    st.session_state.exibir_itens_verificacao = False
-                    st.rerun()
+    # Inicializa estado das respostas antes dos contadores
+    for grp in grupos_exec:
+        gid = grp["id"]
+        obs_k = f"{prefixo}_obsgrp_{gid}"
+        st.session_state.setdefault(obs_k, str(obs_grupos_salvas.get(gid) or obs_grupos_salvas.get(grp["titulo"]) or ""))
+        for perg in grp["perguntas"]:
+            cod = perg["codigo"]
+            rk = f"{prefixo}_resp_{perg['uid']}"
+            if rk not in st.session_state:
+                val_ini = respostas_salvas.get(cod)
+                st.session_state[rk] = val_ini if val_ini in OPCOES_RESPOSTA else None
 
-        respostas_dict = {}
-        obs_grupos_dict = {}
-        if st.session_state.exibir_itens_verificacao:
-            respostas_dict, obs_grupos_dict = _renderizar_itens_verificacao(mapa_perguntas)
+    st.markdown("### 📋 Itens de Verificação em Campo")
+    c_leg, c_exp = st.columns([3.2, 1.3], vertical_alignment="center")
+    with c_leg:
+        st.caption("**Legenda:** `S · Sim` = Conforme | `N · Não` = Pendência / Não conformidade | `N.A.` = Não aplicável")
+    with c_exp:
+        expandir_todos = st.toggle("Expandir todos os grupos", value=False, key=f"{prefixo}_exp_todos")
+
+    respostas_dict = {}
+    obs_grupos_dict = {}
+
+    for grp in grupos_exec:
+        gid = grp["id"]
+        g_sim = sum(1 for p in grp["perguntas"] if st.session_state.get(f"{prefixo}_resp_{p['uid']}") == "Sim")
+        g_nao = sum(1 for p in grp["perguntas"] if st.session_state.get(f"{prefixo}_resp_{p['uid']}") == "Não")
+        g_na = sum(1 for p in grp["perguntas"] if st.session_state.get(f"{prefixo}_resp_{p['uid']}") == "Não aplicável")
+        resumo_grp = f"✅ {g_sim} · ⚠️ {g_nao} · ➖ {g_na}"
+
+        with st.expander(f"{grp['titulo']}  ({resumo_grp})", expanded=expandir_todos):
+            for perg in grp["perguntas"]:
+                cod = perg["codigo"]
+                txt = perg["texto"]
+                rk = f"{prefixo}_resp_{perg['uid']}"
+                col_item, col_resp = st.columns([3.0, 1.8], vertical_alignment="center")
+                with col_item:
+                    st.markdown(f"**{cod}** — {txt}")
+                with col_resp:
+                    escolha = st.segmented_control(
+                        f"Resposta {cod}",
+                        OPCOES_RESPOSTA,
+                        selection_mode="single",
+                        format_func=lambda v: ROTULOS_RESPOSTA.get(v, v),
+                        key=rk,
+                        label_visibility="collapsed",
+                        disabled=not pode_editar,
+                    )
+                    if escolha in OPCOES_RESPOSTA:
+                        respostas_dict[cod] = escolha
+
+            obs_k = f"{prefixo}_obsgrp_{gid}"
+            obs_g = st.text_area(
+                f"Observações — {grp['titulo']}",
+                key=obs_k,
+                height=68,
+                placeholder="Observações específicas deste grupo (opcional)...",
+                disabled=not pode_editar,
+            )
+            if obs_g and obs_g.strip():
+                obs_grupos_dict[gid] = obs_g.strip()
+
+    qtd_sim = sum(1 for v in respostas_dict.values() if v == "Sim")
+    qtd_nao = sum(1 for v in respostas_dict.values() if v == "Não")
+    qtd_na = sum(1 for v in respostas_dict.values() if v == "Não aplicável")
+    total_perg = sum(len(g["perguntas"]) for g in grupos_exec)
+    qtd_sem_resp = max(0, total_perg - (qtd_sim + qtd_nao + qtd_na))
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("✅ Sim", qtd_sim)
+    m2.metric("⚠️ Não (Pendências)", qtd_nao)
+    m3.metric("➖ N.A.", qtd_na)
+    m4.metric("⬜ Pendentes de Resp.", qtd_sem_resp)
+
+    # Quadro de Observações / Não Conformidades (conforme página 3 do modelo)
+    st.markdown("### 📝 Observações / Não Conformidades")
+    chave_ncs = f"{prefixo}_ncs_lista"
+    if chave_ncs not in st.session_state:
+        if ncs_salvas:
+            st.session_state[chave_ncs] = [
+                {
+                    "uid": uuid.uuid4().hex[:8],
+                    "observacao": str(item.get("observacao") or ""),
+                    "acao": str(item.get("acao") or ""),
+                    "prazo": str(item.get("prazo") or ""),
+                }
+                for item in ncs_salvas
+            ]
         else:
-            st.info("Os itens de verificação em campo estão ocultos. Clique em **+ Mostrar Itens de Verificação** para preenchê-los.")
+            st.session_state[chave_ncs] = [
+                {"uid": uuid.uuid4().hex[:8], "observacao": "", "acao": "", "prazo": ""}
+            ]
 
-        st.divider()
-        obs_gerais = st.text_area(
-            "Observações Gerais / Plano de Ação / Recomendações",
-            height=110,
-            placeholder="Registre observações técnicas gerais, prioridades ou orientações para o cliente...",
-            key="chk_form_obs_gerais"
-        )
+    ncs_lista = st.session_state[chave_ncs]
+    ncs_finais = []
+    nc_remover_idx = None
+    for idx_nc, nc in enumerate(ncs_lista):
+        nuid = nc["uid"]
+        k_obs = f"{prefixo}_nc_obs_{nuid}"
+        k_acao = f"{prefixo}_nc_acao_{nuid}"
+        k_prazo = f"{prefixo}_nc_prazo_{nuid}"
+        st.session_state.setdefault(k_obs, nc["observacao"])
+        st.session_state.setdefault(k_acao, nc["acao"])
+        st.session_state.setdefault(k_prazo, nc["prazo"])
 
-        if st.button("💾 Salvar Checklist da Visita Técnica", type="primary", use_container_width=True, key="btn_salvar_chk_visita"):
-            valido_hr, erro_hr = _validar_intervalo_horario(hora_de, hora_ate)
-            if not valido_hr:
-                st.error(erro_hr)
-            elif not responsavel_tec.strip():
-                st.error("Informe o nome do Responsável Técnico.")
-            else:
-                qtd_sim = sum(1 for v in respostas_dict.values() if v == "Sim")
-                qtd_nao = sum(1 for v in respostas_dict.values() if v == "Não")
-                qtd_na = sum(1 for v in respostas_dict.values() if v == "Não aplicável")
+        cn1, cn2, cn3, cn4 = st.columns([2.4, 2.2, 1.1, 0.45], vertical_alignment="bottom")
+        with cn1:
+            v_obs = st.text_input(
+                f"{idx_nc + 1:02d} · Observação / Não conformidade",
+                key=k_obs,
+                placeholder="Descreva a não conformidade ou observação...",
+                disabled=not pode_editar,
+            )
+        with cn2:
+            v_acao = st.text_input(
+                "Ação necessária",
+                key=k_acao,
+                placeholder="Ação corretiva recomendada...",
+                disabled=not pode_editar,
+            )
+        with cn3:
+            v_prazo = st.text_input(
+                "Prazo",
+                key=k_prazo,
+                placeholder="Ex: 30 dias",
+                disabled=not pode_editar,
+            )
+        with cn4:
+            if pode_editar and len(ncs_lista) > 1 and st.button("✖", key=f"{prefixo}_nc_rem_{nuid}", width="stretch"):
+                nc_remover_idx = idx_nc
 
-                cli_row = opcoes_cli[cli_lbl]
+        nc["observacao"] = v_obs
+        nc["acao"] = v_acao
+        nc["prazo"] = v_prazo
+        if v_obs.strip() or v_acao.strip() or v_prazo.strip():
+            ncs_finais.append(
+                {
+                    "observacao": v_obs.strip(),
+                    "acao": v_acao.strip(),
+                    "prazo": v_prazo.strip(),
+                }
+            )
+
+    if nc_remover_idx is not None:
+        ncs_lista.pop(nc_remover_idx)
+        st.rerun()
+
+    if pode_editar and st.button("➕ Adicionar Linha de Não Conformidade", key=f"{prefixo}_btn_add_nc"):
+        ncs_lista.append({"uid": uuid.uuid4().hex[:8], "observacao": "", "acao": "", "prazo": ""})
+        st.rerun()
+
+    obs_gerais = st.text_area(
+        "Observações Gerais / Recomendações Complementares",
+        height=95,
+        placeholder="Registre observações técnicas gerais, prioridades ou orientações para o cliente...",
+        key=obs_gerais_key,
+        disabled=not pode_editar,
+    )
+
+    st.divider()
+
+    # Botões de ação (Salvar / Excluir)
+    if eh_edicao:
+        if pode_editar and pode_excluir:
+            col_save, col_del = st.columns([2.2, 1.0])
+        elif pode_editar:
+            col_save = st.container()
+            col_del = None
+        elif pode_excluir:
+            col_save = None
+            col_del = st.container()
+        else:
+            col_save = None
+            col_del = None
+    else:
+        col_save = st.container() if pode_editar else None
+        col_del = None
+
+    if col_save is not None and pode_editar:
+        with col_save:
+            lbl_salvar = "💾 Salvar Alterações do Checklist" if eh_edicao else "💾 Salvar Checklist da Visita Técnica"
+            if st.button(lbl_salvar, type="primary", width="stretch", key=f"{prefixo}_btn_salvar"):
+                valido_hr, erro_hr = _validar_intervalo_horario(hora_de, hora_ate)
+                if not valido_hr:
+                    st.error(erro_hr)
+                elif not responsavel_tec.strip():
+                    st.error("Informe o nome do Responsável Técnico.")
+                else:
+                    cli_row = opcoes_cli[cli_lbl]
+                    dt_ref = dt_visita or date.today()
+                    snapshot_salvar = _limpar_uids_para_salvar(grupos_exec)
+
+                    conn = conectar_db()
+                    if eh_edicao:
+                        conn.execute(
+                            """
+                            UPDATE checklists_visita
+                            SET cliente_id = ?, data_visita = ?, hora_inicio = ?, hora_fim = ?,
+                                responsavel_tecnico = ?, pessoas_acompanhamento = ?,
+                                respostas_json = ?, obs_grupos_json = ?,
+                                qtd_sim = ?, qtd_nao = ?, qtd_na = ?,
+                                observacoes_gerais = ?, modelo_snapshot_json = ?,
+                                nao_conformidades_json = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                int(cli_row["id"]),
+                                dt_ref.strftime("%d/%m/%Y"),
+                                hora_de.strftime("%H:%M"),
+                                hora_ate.strftime("%H:%M"),
+                                responsavel_tec.strip(),
+                                pessoas_acompanhamento.strip(),
+                                json.dumps(respostas_dict, ensure_ascii=False),
+                                json.dumps(obs_grupos_dict, ensure_ascii=False),
+                                qtd_sim,
+                                qtd_nao,
+                                qtd_na,
+                                obs_gerais.strip(),
+                                json.dumps(snapshot_salvar, ensure_ascii=False),
+                                json.dumps(ncs_finais, ensure_ascii=False),
+                                chk_id,
+                            ),
+                        )
+                        msg_ok = (
+                            f"✅ Checklist #{chk_id} ({cli_row['razao_social']}) atualizado! "
+                            f"(Sim: {qtd_sim} | Não: {qtd_nao} | N.A.: {qtd_na})"
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            INSERT INTO checklists_visita (
+                                cliente_id, data_visita, hora_inicio, hora_fim,
+                                responsavel_tecnico, pessoas_acompanhamento,
+                                respostas_json, obs_grupos_json, qtd_sim, qtd_nao,
+                                qtd_na, observacoes_gerais, modelo_snapshot_json,
+                                nao_conformidades_json
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                int(cli_row["id"]),
+                                dt_ref.strftime("%d/%m/%Y"),
+                                hora_de.strftime("%H:%M"),
+                                hora_ate.strftime("%H:%M"),
+                                responsavel_tec.strip(),
+                                pessoas_acompanhamento.strip(),
+                                json.dumps(respostas_dict, ensure_ascii=False),
+                                json.dumps(obs_grupos_dict, ensure_ascii=False),
+                                qtd_sim,
+                                qtd_nao,
+                                qtd_na,
+                                obs_gerais.strip(),
+                                json.dumps(snapshot_salvar, ensure_ascii=False),
+                                json.dumps(ncs_finais, ensure_ascii=False),
+                            ),
+                        )
+                        msg_ok = (
+                            f"✅ Checklist salvo para '{cli_row['razao_social']}'! "
+                            f"(Sim: {qtd_sim} | Não: {qtd_nao} | N.A.: {qtd_na})"
+                        )
+                    conn.commit()
+                    conn.close()
+
+                    _limpar_estado_prefixo(prefixo)
+                    st.session_state["chk_modo"] = "lista"
+                    st.session_state["chk_editar_id_ativo"] = None
+                    st.session_state["msg_sucesso_checklist"] = msg_ok
+                    st.rerun()
+
+    if col_del is not None and pode_excluir and eh_edicao:
+        with col_del:
+            if st.button("🗑️ Excluir Checklist", width="stretch", key=f"{prefixo}_btn_pedir_del"):
+                st.session_state[f"{prefixo}_confirmar_del"] = True
+
+    if eh_edicao and pode_excluir and st.session_state.get(f"{prefixo}_confirmar_del"):
+        st.warning(f"⚠️ Tem certeza que deseja excluir definitivamente o **Checklist #{chk_id}**?")
+        cd1, cd2, _ = st.columns([1.3, 1.1, 2.6])
+        with cd1:
+            if st.button("🗑️ Sim, excluir definitivamente", type="primary", width="stretch", key=f"{prefixo}_btn_conf_del"):
                 conn = conectar_db()
-                conn.execute("""
-                    INSERT INTO checklists_visita (
-                        cliente_id, data_visita, hora_inicio, hora_fim,
-                        responsavel_tecnico, pessoas_acompanhamento,
-                        respostas_json, obs_grupos_json, qtd_sim, qtd_nao,
-                        qtd_na, observacoes_gerais
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    int(cli_row["id"]),
-                    dt_visita.strftime("%d/%m/%Y"),
-                    hora_de.strftime("%H:%M"),
-                    hora_ate.strftime("%H:%M"),
-                    responsavel_tec.strip(),
-                    pessoas_acompanhamento.strip(),
-                    json.dumps(respostas_dict, ensure_ascii=False),
-                    json.dumps(obs_grupos_dict, ensure_ascii=False),
-                    qtd_sim,
-                    qtd_nao,
-                    qtd_na,
-                    obs_gerais.strip()
-                ))
+                conn.execute("DELETE FROM checklists_visita WHERE id = ?", (chk_id,))
                 conn.commit()
                 conn.close()
-
-                st.session_state.exibir_form_novo_checklist = False
-                st.session_state.exibir_itens_verificacao = False
-                _resetar_selecao_tabela_checklist()
-                st.session_state.msg_sucesso_checklist = (
-                    f"✅ Checklist salvo para '{cli_row['razao_social']}'! "
-                    f"(Sim: {qtd_sim} | Não: {qtd_nao} | N/A: {qtd_na})"
-                )
+                _limpar_estado_prefixo(prefixo)
+                st.session_state["chk_modo"] = "lista"
+                st.session_state["chk_editar_id_ativo"] = None
+                st.session_state["msg_sucesso_checklist"] = f"🗑️ Checklist #{chk_id} excluído com sucesso!"
+                st.rerun()
+        with cd2:
+            if st.button("Cancelar", width="stretch", key=f"{prefixo}_btn_canc_del"):
+                st.session_state[f"{prefixo}_confirmar_del"] = False
                 st.rerun()
 
-    if st.session_state.get("focar_novo_checklist"):
-        st.session_state.focar_novo_checklist = False
-        _focar_primeiro_campo_checklist()
+
+def renderizar_tela_checklist(pode_editar=True, pode_excluir=False):
+    st.title("✅ Checklist de Visita Técnica (SST)")
+
+    if "msg_sucesso_checklist" in st.session_state:
+        st.success(st.session_state.msg_sucesso_checklist)
+        st.toast(st.session_state.msg_sucesso_checklist)
+        del st.session_state.msg_sucesso_checklist
+
+    st.session_state.setdefault("chk_modo", "lista")
+    st.session_state.setdefault("chk_editar_id_ativo", None)
+
+    if st.session_state["chk_modo"] == "modelo" and pode_editar:
+        _renderizar_editor_modelo_checklist()
+        return
+
+    modelo_atual = obter_modelo_checklist()
+
+    conn = conectar_db()
+    df_clientes = pd.read_sql_query(
+        """
+        SELECT id, cnpj, razao_social, cidade, uf
+        FROM clientes
+        ORDER BY razao_social
+        """,
+        conn,
+    )
+    df_hist = pd.read_sql_query(
+        """
+        SELECT ch.id AS "ID",
+               ch.cliente_id,
+               ch.data_visita AS "Data",
+               ch.hora_inicio AS "De",
+               ch.hora_fim AS "Até",
+               c.razao_social AS "Empresa",
+               ch.responsavel_tecnico AS "Responsável Técnico",
+               ch.pessoas_acompanhamento AS "Acompanhantes",
+               ch.qtd_sim AS "Sim",
+               ch.qtd_nao AS "Não (Pendências)",
+               ch.qtd_na AS "N/A",
+               ch.respostas_json,
+               ch.obs_grupos_json,
+               ch.observacoes_gerais AS "Observações",
+               ch.modelo_snapshot_json,
+               ch.nao_conformidades_json
+        FROM checklists_visita ch
+        JOIN clientes c ON ch.cliente_id = c.id
+        ORDER BY ch.id DESC
+        """,
+        conn,
+    )
+    conn.close()
+
+    if st.session_state["chk_modo"] == "nova" and pode_editar:
+        _renderizar_formulario_checklist(
+            df_clientes=df_clientes,
+            modelo_atual=modelo_atual,
+            pode_editar=pode_editar,
+            pode_excluir=pode_excluir,
+            chk_atual=None,
+        )
+        return
+
+    if st.session_state["chk_modo"] == "edicao" and st.session_state.get("chk_editar_id_ativo") is not None:
+        id_ativo = int(st.session_state["chk_editar_id_ativo"])
+        df_um = df_hist[df_hist["ID"] == id_ativo]
+        if not df_um.empty:
+            _renderizar_formulario_checklist(
+                df_clientes=df_clientes,
+                modelo_atual=modelo_atual,
+                pode_editar=pode_editar,
+                pode_excluir=pode_excluir,
+                chk_atual=dict(df_um.iloc[0]),
+            )
+            return
+        st.session_state["chk_modo"] = "lista"
+        st.session_state["chk_editar_id_ativo"] = None
+
+    # --- TELA INICIAL: BOTÕES + LISTAGEM DE CHECKLISTS ---
+    if pode_editar:
+        col_b1, col_b2, _ = st.columns([1.4, 1.8, 2.0])
+        with col_b1:
+            if st.button("➕ Novo Checklist", type="primary", width="stretch", key="btn_abrir_novo_chk"):
+                _limpar_estado_prefixo("chk_novo")
+                st.session_state["chk_modo"] = "nova"
+                st.session_state["chk_editar_id_ativo"] = None
+                st.rerun()
+        with col_b2:
+            if st.button("⚙️ Modelo do Questionário", width="stretch", key="btn_abrir_modelo_chk"):
+                _limpar_estado_prefixo("chk_mod")
+                st.session_state.pop("chk_modelo_rascunho", None)
+                st.session_state["chk_modo"] = "modelo"
+                st.rerun()
+
+    st.divider()
+    st.subheader("📋 Checklists Emitidos")
+
+    if df_hist.empty:
+        st.info("Nenhum checklist de visita técnica emitido até o momento. Clique em **➕ Novo Checklist** para iniciar.")
+        return
+
+    st.caption("Clique na caixa de seleção à esquerda de um checklist na listagem para abrir a tela de edição/exclusão.")
+
+    f1, f2, f3 = st.columns([2.0, 1.6, 1.3])
+    with f1:
+        empresas_op = ["Todas"] + sorted([e for e in df_hist["Empresa"].dropna().astype(str).unique() if e])
+        emp_filtro = st.selectbox("Filtrar por Empresa", empresas_op, key="filtro_chk_empresa")
+    with f2:
+        resps_op = ["Todos"] + sorted([r for r in df_hist["Responsável Técnico"].dropna().astype(str).unique() if r])
+        resp_filtro = st.selectbox("Filtrar por Responsável Técnico", resps_op, key="filtro_chk_resp")
+    with f3:
+        pend_filtro = st.selectbox(
+            "Pendências ('Não')",
+            ["Todos", "Com Pendências (> 0)", "Sem Pendências (0)"],
+            key="filtro_chk_pend",
+        )
+
+    df_view = df_hist.copy()
+    if emp_filtro != "Todas":
+        df_view = df_view[df_view["Empresa"] == emp_filtro]
+    if resp_filtro != "Todos":
+        df_view = df_view[df_view["Responsável Técnico"] == resp_filtro]
+    if pend_filtro == "Com Pendências (> 0)":
+        df_view = df_view[df_view["Não (Pendências)"].fillna(0) > 0]
+    elif pend_filtro == "Sem Pendências (0)":
+        df_view = df_view[df_view["Não (Pendências)"].fillna(0) == 0]
+
+    if df_view.empty:
+        st.warning("Nenhum checklist encontrado com os filtros selecionados.")
+        return
+
+    df_view = df_view.reset_index(drop=True)
+    df_tab_chk = df_view[
+        [
+            "ID",
+            "Data",
+            "De",
+            "Até",
+            "Empresa",
+            "Responsável Técnico",
+            "Acompanhantes",
+            "Sim",
+            "Não (Pendências)",
+            "N/A",
+            "Observações",
+        ]
+    ]
+
+    evento_chk = st.dataframe(
+        df_tab_chk,
+        width="stretch",
+        hide_index=True,
+        on_select="rerun",
+        selection_mode="single-row",
+        key="tabela_checklists_selecao",
+        alt="Listagem de checklists de visita técnica emitidos",
+    )
+    linhas_chk = getattr(getattr(evento_chk, "selection", None), "rows", []) or []
+    if linhas_chk:
+        idx_chk = int(linhas_chk[0])
+        if 0 <= idx_chk < len(df_view):
+            id_escolhido = int(df_view.iloc[idx_chk]["ID"])
+            _limpar_estado_prefixo(f"chk_ed_{id_escolhido}")
+            st.session_state["chk_modo"] = "edicao"
+            st.session_state["chk_editar_id_ativo"] = id_escolhido
+            st.rerun()

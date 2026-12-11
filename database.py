@@ -117,54 +117,210 @@ OPCOES_SERVICOS = [
     "Outros"
 ]
 
+CHAVE_CONFIG_MODELO_CHECKLIST = "modelo_checklist_sst"
+
+MODELO_CHECKLIST_PADRAO = [
+    {
+        "id": "nr1",
+        "titulo": "NR-1 – GRO / PGR",
+        "ativo": True,
+        "perguntas": [
+            {"codigo": "1.1", "texto": "PGR atualizado e disponível?"},
+            {"codigo": "1.2", "texto": "Inventário de riscos disponível?"},
+            {"codigo": "1.3", "texto": "Plano de ação do PGR atualizado?"},
+        ],
+    },
+    {
+        "id": "nr5",
+        "titulo": "NR-5 – CIPA",
+        "ativo": True,
+        "perguntas": [
+            {"codigo": "2.1", "texto": "CIPA/representação aplicável constituída?"},
+        ],
+    },
+    {
+        "id": "nr6",
+        "titulo": "NR-6 – EPI",
+        "ativo": True,
+        "perguntas": [
+            {"codigo": "3.1", "texto": "EPIs adequados aos riscos da atividade?"},
+            {"codigo": "3.2", "texto": "EPIs possuem CA quando aplicável?"},
+            {"codigo": "3.3", "texto": "Existe controle de entrega de EPI?"},
+        ],
+    },
+    {
+        "id": "nr7",
+        "titulo": "NR-7 – PCMSO",
+        "ativo": True,
+        "perguntas": [
+            {"codigo": "4.1", "texto": "PCMSO vigente?"},
+            {"codigo": "4.2", "texto": "Exames ocupacionais estão dentro da validade?"},
+            {"codigo": "4.3", "texto": "ASOs estão disponíveis?"},
+        ],
+    },
+    {
+        "id": "nr9",
+        "titulo": "NR-9 – AGENTES OCUPACIONAIS",
+        "ativo": True,
+        "perguntas": [
+            {"codigo": "5.1", "texto": "Avaliações ocupacionais necessárias estão sendo realizadas?"},
+            {"codigo": "5.2", "texto": "Medidas de controle estão implementadas?"},
+            {"codigo": "5.3", "texto": "Produtos químicos estão identificados?"},
+            {"codigo": "5.4", "texto": "FDS/FISPQ disponíveis quando aplicável?"},
+        ],
+    },
+    {
+        "id": "nr10",
+        "titulo": "NR-10 – INSTALAÇÕES ELÉTRICAS",
+        "ativo": True,
+        "perguntas": [
+            {"codigo": "6.1", "texto": "Quadros elétricos identificados e fechados?"},
+            {"codigo": "6.2", "texto": "Instalações sem fios expostos/improvisações?"},
+            {"codigo": "6.3", "texto": "Tomadas e extensões em condições seguras?"},
+            {"codigo": "6.4", "texto": "Equipamentos possuem aterramento quando aplicável?"},
+            {"codigo": "6.5", "texto": "Serviços elétricos realizados por pessoal autorizado?"},
+            {"codigo": "6.6", "texto": "Há sinalização de risco elétrico?"},
+        ],
+    },
+    {
+        "id": "nr11",
+        "titulo": "NR-11 – MOVIMENTAÇÃO / ARMAZENAGEM",
+        "ativo": True,
+        "perguntas": [
+            {"codigo": "7.1", "texto": "Empilhadeiras em condições seguras?"},
+            {"codigo": "7.2", "texto": "Operadores autorizados/capacitados?"},
+            {"codigo": "7.3", "texto": "Inspeção da empilhadeira realizada?"},
+            {"codigo": "7.4", "texto": "Capacidade de carga identificada?"},
+            {"codigo": "7.5", "texto": "Cargas armazenadas de forma estável?"},
+            {"codigo": "7.6", "texto": "Corredores de circulação livres?"},
+            {"codigo": "7.7", "texto": "Pedestres estão protegidos da circulação de empilhadeiras?"},
+        ],
+    },
+    {
+        "id": "nr12",
+        "titulo": "NR-12 – MÁQUINAS E EQUIPAMENTOS",
+        "ativo": True,
+        "perguntas": [
+            {"codigo": "8.1", "texto": "Máquinas possuem proteções nas partes móveis?"},
+            {"codigo": "8.2", "texto": "Proteções estão instaladas e funcionando?"},
+            {"codigo": "8.3", "texto": "Paradas de emergência estão disponíveis quando aplicável?"},
+            {"codigo": "8.4", "texto": "Sistemas de segurança estão funcionando?"},
+            {"codigo": "8.5", "texto": "Zonas de perigo estão protegidas?"},
+            {"codigo": "8.6", "texto": "Máquinas estão identificadas?"},
+            {"codigo": "8.7", "texto": "Manutenções são realizadas com segurança?"},
+            {"codigo": "8.8", "texto": "Há bloqueio de energias perigosas durante as intervenções?"},
+            {"codigo": "8.9", "texto": "Operadores são capacitados?"},
+            {"codigo": "8.10", "texto": "Não existem adaptações e/ou improvisações inseguras?"},
+        ],
+    },
+    {
+        "id": "nr13",
+        "titulo": "NR-13 – VASOS DE PRESSÃO / COMPRESSORES",
+        "ativo": True,
+        "perguntas": [
+            {"codigo": "9.1", "texto": "Documentação/registro disponível quando aplicável?"},
+            {"codigo": "9.2", "texto": "Inspeção de segurança dentro do prazo?"},
+        ],
+    },
+    {
+        "id": "nr15_16",
+        "titulo": "NR-15/16 – INSALUBRIDADE/PERICULOSIDADE",
+        "ativo": True,
+        "perguntas": [
+            {"codigo": "10.1", "texto": "Possui LTIP Laudo Técnico de Insalubridade e Periculosidade?"},
+        ],
+    },
+    {
+        "id": "nr20",
+        "titulo": "NR-20 – INFLAMÁVEIS / COMBUSTÍVEIS",
+        "ativo": True,
+        "perguntas": [
+            {"codigo": "11.1", "texto": "Inflamáveis e combustíveis estão identificados?"},
+            {"codigo": "11.2", "texto": "Tintas e solventes armazenados adequadamente?"},
+            {"codigo": "11.3", "texto": "FDS/FISPQ disponíveis?"},
+            {"codigo": "11.4", "texto": "Produtos estão armazenados em local adequado e ventilado?"},
+            {"codigo": "11.5", "texto": "Áreas de armazenamento estão sinalizadas?"},
+            {"codigo": "11.6", "texto": "Recipientes estão identificados e fechados?"},
+            {"codigo": "11.7", "texto": "Trabalhadores possuem capacitação aplicável?"},
+        ],
+    },
+    {
+        "id": "cilindros",
+        "titulo": "CILINDROS – OXIGÊNIO / GASES DE SOLDA",
+        "ativo": True,
+        "perguntas": [
+            {"codigo": "11.8", "texto": "Cilindros estão identificados?"},
+            {"codigo": "11.9", "texto": "Cilindros estão presos contra queda/tombamento?"},
+            {"codigo": "11.10", "texto": "Cilindros estão afastados de fontes de calor?"},
+        ],
+    },
+    {
+        "id": "glp",
+        "titulo": "GLP – EMPILHADEIRAS",
+        "ativo": True,
+        "perguntas": [
+            {"codigo": "11.11", "texto": "Cilindros de GLP estão corretamente fixados?"},
+            {"codigo": "11.12", "texto": "Troca de cilindros é realizada em local adequado?"},
+        ],
+    },
+    {
+        "id": "nr23",
+        "titulo": "NR-23 – PROTEÇÃO CONTRA INCÊNDIO",
+        "ativo": True,
+        "perguntas": [
+            {"codigo": "12.1", "texto": "Extintores estão disponíveis e adequados?"},
+            {"codigo": "12.2", "texto": "Extintores estão sinalizados e acessíveis?"},
+            {"codigo": "12.3", "texto": "Saídas de emergência estão desobstruídas?"},
+            {"codigo": "12.4", "texto": "Rotas de fuga estão sinalizadas?"},
+            {"codigo": "12.5", "texto": "Sistemas de combate a incêndio estão em condições adequadas?"},
+            {"codigo": "12.6", "texto": "Possui PPCI?"},
+            {"codigo": "12.7", "texto": "Treinamento RT15?"},
+        ],
+    },
+    {
+        "id": "nr24",
+        "titulo": "NR-24 – CONDIÇÕES SANITÁRIAS E CONFORTO",
+        "ativo": True,
+        "perguntas": [
+            {"codigo": "13.1", "texto": "Sanitários estão limpos e em condições adequadas?"},
+            {"codigo": "13.2", "texto": "Há água potável disponível?"},
+            {"codigo": "13.3", "texto": "Vestiários estão em condições adequadas quando aplicáveis?"},
+            {"codigo": "13.4", "texto": "O local para refeições está adequado?"},
+        ],
+    },
+    {
+        "id": "nr33",
+        "titulo": "NR-33 – ESPAÇOS CONFINADOS",
+        "ativo": True,
+        "perguntas": [
+            {"codigo": "14.1", "texto": "Espaços confinados estão identificados?"},
+            {"codigo": "14.2", "texto": "Espaços confinados estão sinalizados?"},
+            {"codigo": "14.3", "texto": "Existe procedimento de entrada?"},
+            {"codigo": "14.4", "texto": "Avaliação atmosférica é realizada quando aplicável?"},
+            {"codigo": "14.5", "texto": "Trabalhadores são capacitados?"},
+            {"codigo": "14.6", "texto": "PET é utilizada quando aplicável?"},
+            {"codigo": "14.7", "texto": "Existe procedimento de emergência/resgate?"},
+        ],
+    },
+    {
+        "id": "nr35",
+        "titulo": "NR-35 – TRABALHO EM ALTURA",
+        "ativo": True,
+        "perguntas": [
+            {"codigo": "15.1", "texto": "Trabalhadores são capacitados?"},
+            {"codigo": "15.2", "texto": "Há avaliação de risco antes da atividade?"},
+            {"codigo": "15.3", "texto": "Equipamentos contra queda estão disponíveis?"},
+            {"codigo": "15.4", "texto": "Equipamentos contra queda estão em condições adequadas?"},
+            {"codigo": "15.5", "texto": "Escadas/plataformas estão em condições seguras?"},
+            {"codigo": "15.6", "texto": "Existe procedimento de emergência/resgate?"},
+        ],
+    },
+]
+
 ITENS_CHECKLIST_SST = [
-    ("1.1", "PGR atualizado e disponível?"),
-    ("1.2", "Inventário de riscos disponível?"),
-    ("1.3", "Plano de ação do PGR atualizado?"),
-    ("2.1", "Possui CIPA/representação aplicável constituída?"),
-    ("3.1", "EPIs adequados aos riscos da atividade?"),
-    ("3.2", "EPIs possuem CA quando aplicável?"),
-    ("3.3", "Existe controle de entrega de EPI?"),
-    ("4.1", "PCMSO vigente?"),
-    ("4.2", "Exames ocupacionais estão dentro da validade?"),
-    ("4.3", "ASOs estão disponíveis?"),
-    ("5.1", "Avaliações ocupacionais necessárias estão sendo realizadas?"),
-    ("5.2", "Medidas de controle estão implementadas?"),
-    ("5.3", "Produtos químicos estão identificados?"),
-    ("5.4", "FDS/FISPQ disponíveis quando aplicável?"),
-    ("6.1", "Quadros elétricos identificados e fechados?"),
-    ("6.2", "Instalações sem fios expostos/improvisações?"),
-    ("6.3", "Tomadas e extensões em condições seguras?"),
-    ("6.4", "Equipamentos possuem aterramento quando aplicável?"),
-    ("6.5", "Serviços elétricos realizados por pessoal autorizado?"),
-    ("6.6", "Há sinalização de risco elétrico?"),
-    ("7.1", "Empilhadeiras em condições seguras?"),
-    ("7.2", "Operadores de empilhadeira estão autorizados/capacitados?"),
-    ("7.3", "Inspeção da empilhadeira realizada?"),
-    ("7.4", "Capacidade de carga identificada?"),
-    ("7.5", "Cargas armazenadas de forma estável?"),
-    ("7.6", "Corredores de circulação livres?"),
-    ("7.7", "Pedestres estão protegidos da circulação de empilhadeiras?"),
-    ("8.1", "Máquinas possuem proteções nas partes móveis?"),
-    ("8.2", "Proteções estão instaladas e funcionando?"),
-    ("8.3", "Paradas de emergência estão disponíveis quando aplicável?"),
-    ("8.4", "Sistemas de segurança estão funcionando?"),
-    ("8.5", "Zonas de perigo estão protegidas?"),
-    ("8.6", "Máquinas estão identificadas?"),
-    ("8.7", "Manutenções são realizadas com segurança?"),
-    ("8.8", "Há bloqueio de energias perigosas durante as intervenções?"),
-    ("8.9", "Operadores são capacitados conforme NR-12?"),
-    ("8.10", "Não existem adaptações e/ou improvisações inseguras?"),
-    ("8.11", "Quadro elétrico dos equipamentos está inacessível ao operador?"),
-    ("9.1", "Vasos de pressão/compressores possuem documentação/registro disponível quando aplicável?"),
-    ("9.2", "Vasos de pressão/compressores: é realizada inspeção de segurança dentro do prazo?"),
-    ("10.1", "Possui LTIP (Laudo Técnico de Insalubridade e Periculosidade)?"),
-    ("11.1", "Inflamáveis e combustíveis estão identificados?"),
-    ("11.2", "Tintas e solventes armazenados adequadamente?"),
-    ("11.3", "Produtos inflamáveis estão em local adequado e ventilado?"),
-    ("11.4", "Áreas de armazenamento estão sinalizadas?"),
-    ("11.5", "Recipientes estão identificados e fechados?"),
-    ("11.6", "Trabalhadores possuem capacitação aplicável?")
+    (p["codigo"], p["texto"])
+    for g in MODELO_CHECKLIST_PADRAO
+    for p in g["perguntas"]
 ]
 
 
@@ -804,6 +960,10 @@ def inicializar_db():
         cursor.execute("ALTER TABLE checklists_visita ADD COLUMN pessoas_acompanhamento TEXT DEFAULT ''")
     if "obs_grupos_json" not in colunas_chk:
         cursor.execute("ALTER TABLE checklists_visita ADD COLUMN obs_grupos_json TEXT DEFAULT '{}'")
+    if "modelo_snapshot_json" not in colunas_chk:
+        cursor.execute("ALTER TABLE checklists_visita ADD COLUMN modelo_snapshot_json TEXT DEFAULT ''")
+    if "nao_conformidades_json" not in colunas_chk:
+        cursor.execute("ALTER TABLE checklists_visita ADD COLUMN nao_conformidades_json TEXT DEFAULT '[]'")
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS configuracoes_sistema (
@@ -814,6 +974,32 @@ def inicializar_db():
 
     conn.commit()
     conn.close()
+
+
+def obter_modelo_checklist_padrao():
+    """Retorna cópia profunda do modelo padrão de grupos e perguntas de SST."""
+    return json.loads(json.dumps(MODELO_CHECKLIST_PADRAO, ensure_ascii=False))
+
+
+def obter_modelo_checklist():
+    """Carrega o modelo de questionário personalizado do banco ou retorna o modelo padrão."""
+    raw = obter_configuracao(CHAVE_CONFIG_MODELO_CHECKLIST, "")
+    if raw:
+        try:
+            dados = json.loads(raw)
+            if isinstance(dados, list) and len(dados) > 0:
+                return dados
+        except Exception:
+            pass
+    return obter_modelo_checklist_padrao()
+
+
+def salvar_modelo_checklist(grupos):
+    """Salva o modelo de grupos e perguntas de checklist no banco."""
+    salvar_configuracao(
+        CHAVE_CONFIG_MODELO_CHECKLIST,
+        json.dumps(grupos, ensure_ascii=False),
+    )
 
 
 def obter_configuracao(chave, padrao=""):
@@ -856,3 +1042,29 @@ def salvar_configuracao(chave, valor):
     )
     conn.commit()
     conn.close()
+
+
+def obter_modelo_checklist_padrao():
+    """Retorna cópia profunda do modelo padrão de grupos e perguntas de SST."""
+    return json.loads(json.dumps(MODELO_CHECKLIST_PADRAO, ensure_ascii=False))
+
+
+def obter_modelo_checklist():
+    """Carrega o modelo de questionário personalizado do banco ou retorna o modelo padrão."""
+    raw = obter_configuracao(CHAVE_CONFIG_MODELO_CHECKLIST, "")
+    if raw:
+        try:
+            dados = json.loads(raw)
+            if isinstance(dados, list) and len(dados) > 0:
+                return dados
+        except Exception:
+            pass
+    return obter_modelo_checklist_padrao()
+
+
+def salvar_modelo_checklist(grupos):
+    """Salva o modelo de grupos e perguntas de checklist no banco."""
+    salvar_configuracao(
+        CHAVE_CONFIG_MODELO_CHECKLIST,
+        json.dumps(grupos, ensure_ascii=False),
+    )

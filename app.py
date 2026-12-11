@@ -214,6 +214,9 @@ try:
                 elif pagina == "Lançar Atividades" and st.session_state.get("cliente_pre_selecionado_id") is None:
                     st.session_state["ativ_modo"] = "lista"
                     st.session_state["ativ_editar_id_ativo"] = None
+                elif pagina == "Checklist Visita Técnica":
+                    st.session_state["chk_modo"] = "lista"
+                    st.session_state["chk_editar_id_ativo"] = None
                 st.session_state["_pagina_anterior"] = pagina
 
             if pagina not in (
@@ -245,7 +248,7 @@ try:
             elif pagina == "Emissão de Propostas":
                 renderizar_tela_propostas(pode_editar=pode_ed, pode_excluir=pode_ex)
             elif pagina == "Checklist Visita Técnica":
-                renderizar_tela_checklist()
+                renderizar_tela_checklist(pode_editar=pode_ed, pode_excluir=pode_ex)
             elif pagina == "Usuários e Senhas":
                 renderizar_gestao_usuarios()
 
