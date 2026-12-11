@@ -652,15 +652,14 @@ def _renderizar_formulario_checklist(
     abrir_modal_exclusao = False
 
     if eh_edicao and pode_excluir:
-        col_voltar, col_titulo, col_rel_topo, col_del_topo = st.columns(
-            [1.15, 2.25, 1.25, 1.15], vertical_alignment="center"
+        col_voltar, col_rel_topo, col_del_topo, _ = st.columns(
+            [1.2, 1.5, 1.2, 1.1], vertical_alignment="center"
         )
     elif eh_edicao:
-        col_voltar, col_titulo, col_rel_topo = st.columns([1.2, 2.8, 1.3], vertical_alignment="center")
+        col_voltar, col_rel_topo, _ = st.columns([1.2, 1.5, 2.3], vertical_alignment="center")
         col_del_topo = None
     else:
-        col_voltar, col_titulo = st.columns([1.2, 3.8], vertical_alignment="center")
-        col_rel_topo = None
+        col_voltar, col_rel_topo, _ = st.columns([1.2, 1.9, 1.9], vertical_alignment="center")
         col_del_topo = None
 
     with col_voltar:
@@ -670,23 +669,31 @@ def _renderizar_formulario_checklist(
             st.session_state["chk_modo"] = "lista"
             st.session_state["chk_editar_id_ativo"] = None
             st.rerun()
-    with col_titulo:
+    with col_rel_topo:
         if eh_edicao:
-            st.subheader(f"✏️ Checklist #{chk_id} — {empresa_titulo}")
-        else:
-            st.subheader("📝 Novo Checklist de Visita Técnica")
-    if col_rel_topo is not None:
-        with col_rel_topo:
-            if st.button("📄 Relatório de Medidas", width="stretch", key=f"{prefixo}_btn_rel_topo"):
+            if st.button("📄 Relatório de Medidas (PDF)", width="stretch", key=f"{prefixo}_btn_rel_topo"):
                 _fechar_modal_exclusao_checklist()
                 _limpar_estado_prefixo(f"chk_rel_{chk_id}")
                 st.session_state["chk_modo"] = "relatorio"
                 st.session_state["chk_editar_id_ativo"] = chk_id
                 st.rerun()
+        else:
+            st.button(
+                "📄 Relatório de Medidas (salve para emitir)",
+                width="stretch",
+                disabled=True,
+                key=f"{prefixo}_btn_rel_topo_dis",
+                help="Salve o checklist primeiro para gerar e baixar o Relatório de Medidas de Segurança em PDF.",
+            )
     if col_del_topo is not None:
         with col_del_topo:
             if st.button("🗑️ Excluir Checklist", width="stretch", key=f"{prefixo}_btn_pedir_del_topo"):
                 abrir_modal_exclusao = True
+
+    if eh_edicao:
+        st.subheader(f"✏️ Checklist #{chk_id} — {empresa_titulo}")
+    else:
+        st.subheader("📝 Novo Checklist de Visita Técnica")
 
     if not eh_edicao and df_clientes.empty:
         st.warning("Cadastre pelo menos uma empresa na aba de Clientes antes de preencher o checklist.")
@@ -955,21 +962,27 @@ def _renderizar_formulario_checklist(
 
     st.divider()
 
-    # Botões de ação (Salvar / Excluir)
+    # Botões de ação (Salvar / Relatório de Medidas / Excluir)
+    col_rel_rod = None
     if eh_edicao:
         if pode_editar and pode_excluir:
-            col_save, col_del = st.columns([2.2, 1.0])
+            col_save, col_rel_rod, col_del = st.columns([1.8, 1.4, 1.0])
         elif pode_editar:
-            col_save = st.container()
+            col_save, col_rel_rod = st.columns([2.0, 1.5])
             col_del = None
         elif pode_excluir:
             col_save = None
-            col_del = st.container()
+            col_rel_rod, col_del = st.columns([1.6, 1.2])
         else:
             col_save = None
+            col_rel_rod = st.container()
             col_del = None
     else:
-        col_save = st.container() if pode_editar else None
+        if pode_editar:
+            col_save, col_rel_rod = st.columns([2.0, 1.6])
+        else:
+            col_save = None
+            col_rel_rod = None
         col_del = None
 
     if col_save is not None and pode_editar:
@@ -1071,10 +1084,32 @@ def _renderizar_formulario_checklist(
                     st.session_state["msg_sucesso_checklist"] = msg_ok
                     st.rerun()
 
+    if col_rel_rod is not None:
+        with col_rel_rod:
+            if eh_edicao:
+                if st.button("📄 Relatório de Medidas (PDF)", width="stretch", key=f"{prefixo}_btn_rel_rodape"):
+                    _fechar_modal_exclusao_checklist()
+                    _limpar_estado_prefixo(f"chk_rel_{chk_id}")
+                    st.session_state["chk_modo"] = "relatorio"
+                    st.session_state["chk_editar_id_ativo"] = chk_id
+                    st.rerun()
+            else:
+                st.button(
+                    "📄 Relatório de Medidas (salve para emitir)",
+                    width="stretch",
+                    disabled=True,
+                    key=f"{prefixo}_btn_rel_rodape_dis",
+                )
+
     if col_del is not None and pode_excluir and eh_edicao:
         with col_del:
             if st.button("🗑️ Excluir Checklist", width="stretch", key=f"{prefixo}_btn_pedir_del"):
                 abrir_modal_exclusao = True
+
+    if not eh_edicao:
+        st.caption(
+            "💡 Ao salvar o checklist, será oferecida a opção de abrir imediatamente o **Relatório de Medidas de Segurança** para visualização e download em PDF."
+        )
 
     if eh_edicao and pode_excluir and abrir_modal_exclusao:
         st.session_state["chk_modal_excluir"] = {
