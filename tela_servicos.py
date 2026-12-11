@@ -433,7 +433,8 @@ def renderizar_tela_servicos(pode_editar=True, pode_excluir=False):
     with c_status:
         filtro_situacao = st.selectbox(
             "Situação",
-            ["Todos", "Ativos", "Inativos"],
+            ["Ativos", "Todos", "Inativos"],
+            index=0,
             key="filtro_situacao_servicos",
         )
 

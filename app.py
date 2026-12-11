@@ -217,6 +217,8 @@ try:
                 elif pagina == "Checklist Visita Técnica":
                     st.session_state["chk_modo"] = "lista"
                     st.session_state["chk_editar_id_ativo"] = None
+                elif pagina == "Catálogo de Serviços":
+                    st.session_state["filtro_situacao_servicos"] = "Ativos"
                 st.session_state["_pagina_anterior"] = pagina
 
             if pagina not in (
