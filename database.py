@@ -5,6 +5,7 @@ import json
 import sqlite3
 import hashlib
 import secrets
+from urllib.parse import parse_qsl, unquote
 
 try:
     import psycopg
@@ -219,21 +220,105 @@ def validar_forca_senha(senha):
     return True, ""
 
 
-def obter_url_postgres():
-    """Retorna a URL PostgreSQL via variável de ambiente DATABASE_URL ou st.secrets['database']['url']."""
+def obter_config_postgres():
+    """Retorna (url_str, kwargs_dict) a partir de DATABASE_URL ou st.secrets['database']."""
     env_url = (os.environ.get("DATABASE_URL") or "").strip()
     if env_url:
-        return env_url
+        return env_url, None
     try:
         import streamlit as st
 
-        if "database" in st.secrets and "url" in st.secrets["database"]:
-            return str(st.secrets["database"]["url"]).strip()
+        if "database" in st.secrets:
+            sec_db = st.secrets["database"]
+            if "host" in sec_db and "user" in sec_db and "password" in sec_db:
+                return "", {
+                    "host": str(sec_db["host"]).strip(),
+                    "port": int(sec_db.get("port", 5432)),
+                    "dbname": str(sec_db.get("dbname", "postgres")).strip(),
+                    "user": str(sec_db["user"]).strip(),
+                    "password": str(sec_db["password"]),
+                    "sslmode": str(sec_db.get("sslmode", "require")).strip(),
+                }
+            if "url" in sec_db:
+                return str(sec_db["url"]).strip(), None
         if "DATABASE_URL" in st.secrets:
-            return str(st.secrets["DATABASE_URL"]).strip()
+            return str(st.secrets["DATABASE_URL"]).strip(), None
     except Exception:
         pass
+    return "", None
+
+
+def obter_url_postgres():
+    """Retorna a URL PostgreSQL (ou identificador de host se configurado em campos separados)."""
+    url_str, kwargs_dict = obter_config_postgres()
+    if url_str:
+        return url_str
+    if kwargs_dict:
+        return f"postgresql://{kwargs_dict['host']}"
     return ""
+
+
+def _parsear_uri_postgres(url_raw):
+    """Converte URI postgresql:// em kwargs seguros para psycopg.connect (aceita caracteres especiais na senha)."""
+    s = str(url_raw or "").strip()
+    if s.lower().startswith("psql "):
+        s = s[5:].strip()
+    if (s.startswith("'") and s.endswith("'")) or (s.startswith('"') and s.endswith('"')):
+        s = s[1:-1].strip()
+
+    m_scheme = re.match(r"^(postgres(?:ql)?)://(.+)$", s, flags=re.IGNORECASE)
+    if not m_scheme:
+        return None
+
+    resto = m_scheme.group(2)
+    if "@" not in resto:
+        return None
+
+    cred_part, host_part = resto.rsplit("@", 1)
+    if ":" in cred_part:
+        user_raw, pwd_raw = cred_part.split(":", 1)
+        user = unquote(user_raw.strip())
+        password = unquote(pwd_raw)
+    else:
+        user = unquote(cred_part.strip())
+        password = ""
+
+    query_str = ""
+    if "?" in host_part:
+        host_path, query_str = host_part.split("?", 1)
+    else:
+        host_path = host_part
+
+    if "/" in host_path:
+        host_port, dbname_raw = host_path.split("/", 1)
+        dbname = unquote(dbname_raw.strip()) or "postgres"
+    else:
+        host_port = host_path
+        dbname = "postgres"
+
+    if ":" in host_port:
+        host, port_str = host_port.rsplit(":", 1)
+        try:
+            port = int(port_str.strip())
+        except ValueError:
+            port = 5432
+    else:
+        host = host_port
+        port = 5432
+
+    params = {
+        "host": host.strip(),
+        "port": port,
+        "dbname": dbname,
+        "user": user,
+        "password": password,
+        "sslmode": "require",
+    }
+    if query_str:
+        for k, v in parse_qsl(query_str, keep_blank_values=False):
+            if k in ("sslmode", "connect_timeout", "application_name", "options"):
+                params[k] = v
+    return params
 
 
 def _obter_senha_admin_inicial():
@@ -385,11 +470,18 @@ class _PostgresConnectionWrapper:
 
 
 def conectar_db():
-    url_pg = obter_url_postgres()
-    if url_pg:
+    url_pg, kwargs_pg = obter_config_postgres()
+    if url_pg or kwargs_pg:
         if psycopg is None:
             raise RuntimeError("Driver 'psycopg' não instalado para conexão PostgreSQL.")
-        conn_pg = psycopg.connect(url_pg, autocommit=False)
+        if kwargs_pg is not None:
+            conn_pg = psycopg.connect(**kwargs_pg, autocommit=False)
+        else:
+            parsed = _parsear_uri_postgres(url_pg)
+            if parsed is not None:
+                conn_pg = psycopg.connect(**parsed, autocommit=False)
+            else:
+                conn_pg = psycopg.connect(url_pg, autocommit=False)
         return _PostgresConnectionWrapper(conn_pg)
     conn = sqlite3.connect("crm_sistema.db")
     conn.execute("PRAGMA foreign_keys = 1")
