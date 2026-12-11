@@ -61,7 +61,7 @@ try:
         renderizar_aceite_cliente_por_token(token_proposta_url)
     else:
         if "menu_fixo" not in st.session_state:
-            st.session_state.menu_fixo = True
+            st.session_state.menu_fixo = False
 
         aplicar_identidade_visual(menu_fixo=st.session_state.menu_fixo)
 

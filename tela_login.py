@@ -210,6 +210,8 @@ def renderizar_tela_login():
                                 st.session_state.nome_usuario = u_nome
                                 st.session_state.perfil_usuario = u_perfil
                                 st.session_state.precisa_trocar_senha = precisa_trocar
+                                st.session_state.menu_fixo = False
+                                st.session_state.pop("chk_menu_fixo", None)
                                 st.session_state.pagina_ativa = (
                                     "Dashboard" if "Dashboard" in telas_permitidas else telas_permitidas[0]
                                 )
