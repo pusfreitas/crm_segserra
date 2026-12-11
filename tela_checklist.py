@@ -503,7 +503,7 @@ def _renderizar_formulario_checklist(
                 if eh_edicao:
                     st.session_state[rk] = val_ini if val_ini in OPCOES_RESPOSTA else None
                 else:
-                    st.session_state[rk] = "Sim"
+                    st.session_state[rk] = "Não aplicável"
 
     st.markdown("### 📋 Itens de Verificação em Campo")
     c_leg, c_exp = st.columns([3.2, 1.3], vertical_alignment="center")
