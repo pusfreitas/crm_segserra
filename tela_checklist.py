@@ -210,13 +210,13 @@ def renderizar_tela_checklist():
     """, conn)
 
     df_hist = pd.read_sql_query("""
-        SELECT ch.id as ID, ch.data_visita as 'Data',
-               ch.hora_inicio as 'De', ch.hora_fim as 'Até',
-               c.razao_social as 'Empresa',
-               ch.responsavel_tecnico as 'Responsável Técnico',
-               ch.pessoas_acompanhamento as 'Acompanhantes',
-               ch.qtd_sim as 'Sim', ch.qtd_nao as 'Não (Pendências)', ch.qtd_na as 'N/A',
-               ch.respostas_json, ch.obs_grupos_json, ch.observacoes_gerais as 'Observações'
+        SELECT ch.id AS "ID", ch.data_visita AS "Data",
+               ch.hora_inicio AS "De", ch.hora_fim AS "Até",
+               c.razao_social AS "Empresa",
+               ch.responsavel_tecnico AS "Responsável Técnico",
+               ch.pessoas_acompanhamento AS "Acompanhantes",
+               ch.qtd_sim AS "Sim", ch.qtd_nao AS "Não (Pendências)", ch.qtd_na AS "N/A",
+               ch.respostas_json, ch.obs_grupos_json, ch.observacoes_gerais AS "Observações"
         FROM checklists_visita ch
         JOIN clientes c ON ch.cliente_id = c.id
         ORDER BY ch.id DESC
