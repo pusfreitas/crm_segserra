@@ -500,7 +500,10 @@ def _renderizar_formulario_checklist(
             rk = f"{prefixo}_resp_{perg['uid']}"
             if rk not in st.session_state:
                 val_ini = respostas_salvas.get(cod)
-                st.session_state[rk] = val_ini if val_ini in OPCOES_RESPOSTA else None
+                if eh_edicao:
+                    st.session_state[rk] = val_ini if val_ini in OPCOES_RESPOSTA else None
+                else:
+                    st.session_state[rk] = "Sim"
 
     st.markdown("### 📋 Itens de Verificação em Campo")
     c_leg, c_exp = st.columns([3.2, 1.3], vertical_alignment="center")
@@ -517,9 +520,11 @@ def _renderizar_formulario_checklist(
         g_sim = sum(1 for p in grp["perguntas"] if st.session_state.get(f"{prefixo}_resp_{p['uid']}") == "Sim")
         g_nao = sum(1 for p in grp["perguntas"] if st.session_state.get(f"{prefixo}_resp_{p['uid']}") == "Não")
         g_na = sum(1 for p in grp["perguntas"] if st.session_state.get(f"{prefixo}_resp_{p['uid']}") == "Não aplicável")
-        resumo_grp = f"✅ {g_sim} · ⚠️ {g_nao} · ➖ {g_na}"
+        qtd_itens_grp = len(grp["perguntas"])
 
-        with st.expander(f"{grp['titulo']}  ({resumo_grp})", expanded=expandir_todos):
+        # Rótulo fixo no expander evita que o Streamlit recrie e recolha o grupo ao alterar respostas
+        with st.expander(f"{grp['titulo']} ({qtd_itens_grp} itens)", expanded=expandir_todos):
+            st.caption(f"Resumo deste grupo: ✅ {g_sim} Sim · ⚠️ {g_nao} Não · ➖ {g_na} N.A.")
             for perg in grp["perguntas"]:
                 cod = perg["codigo"]
                 txt = perg["texto"]
