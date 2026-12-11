@@ -224,6 +224,7 @@ try:
             if pagina not in (
                 "Dashboard",
                 "Clientes (Consulta e Cadastro)",
+                "Catálogo de Serviços",
                 "Agenda & Follow-ups",
                 "Emissão de Propostas",
                 "Checklist Visita Técnica",
