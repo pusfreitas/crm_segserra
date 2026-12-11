@@ -278,9 +278,11 @@ def _renderizar_editor_modelo_checklist():
             i = acao_pendente[1]
             grupos[i + 1], grupos[i] = grupos[i], grupos[i + 1]
         elif tipo_ac == "excluir_grupo":
-            grupos.pop(acao_pendente[1])
+            removido = grupos.pop(acao_pendente[1])
+            st.toast(f"Grupo '{removido.get('titulo', '')}' removido. Clique em Salvar Modelo para confirmar.")
         elif tipo_ac == "excluir_pergunta":
             grupos[acao_pendente[1]]["perguntas"].pop(acao_pendente[2])
+            st.toast("Pergunta removida. Clique em Salvar Modelo para confirmar.")
         elif tipo_ac == "adicionar_pergunta":
             g_i = acao_pendente[1]
             prox_cod = _sugerir_proximo_codigo(grupos[g_i]["perguntas"], g_i)
@@ -306,6 +308,49 @@ def _renderizar_editor_modelo_checklist():
             st.rerun()
 
 
+def _fechar_modal_exclusao_checklist():
+    st.session_state.pop("chk_modal_excluir", None)
+
+
+@st.dialog("🗑️ Confirmar exclusão do checklist", on_dismiss=_fechar_modal_exclusao_checklist)
+def _modal_confirmar_exclusao_checklist():
+    info = st.session_state.get("chk_modal_excluir")
+    if not info:
+        st.rerun()
+        return
+
+    chk_id = int(info["id"])
+    empresa = str(info.get("empresa") or "Cliente")
+    prefixo = str(info.get("prefixo") or f"chk_ed_{chk_id}")
+
+    st.warning(
+        f"⚠️ Tem certeza que deseja excluir definitivamente o **Checklist #{chk_id}** "
+        f"(**{empresa}**)?\n\nEsta ação não pode ser desfeita."
+    )
+    cd1, cd2 = st.columns([1.4, 1.0])
+    with cd1:
+        if st.button(
+            "🗑️ Sim, excluir definitivamente",
+            type="primary",
+            width="stretch",
+            key=f"btn_modal_conf_del_chk_{chk_id}",
+        ):
+            conn = conectar_db()
+            conn.execute("DELETE FROM checklists_visita WHERE id = ?", (chk_id,))
+            conn.commit()
+            conn.close()
+            _fechar_modal_exclusao_checklist()
+            _limpar_estado_prefixo(prefixo)
+            st.session_state["chk_modo"] = "lista"
+            st.session_state["chk_editar_id_ativo"] = None
+            st.session_state["msg_sucesso_checklist"] = f"🗑️ Checklist #{chk_id} excluído com sucesso!"
+            st.rerun()
+    with cd2:
+        if st.button("Cancelar", width="stretch", key=f"btn_modal_canc_del_chk_{chk_id}"):
+            _fechar_modal_exclusao_checklist()
+            st.rerun()
+
+
 def _renderizar_formulario_checklist(
     df_clientes,
     modelo_atual,
@@ -316,19 +361,32 @@ def _renderizar_formulario_checklist(
     eh_edicao = chk_atual is not None
     chk_id = int(chk_atual["ID"]) if eh_edicao else None
     prefixo = f"chk_ed_{chk_id}" if eh_edicao else "chk_novo"
+    empresa_titulo = str(chk_atual.get("Empresa") or "Cliente") if eh_edicao else ""
 
-    col_voltar, col_titulo = st.columns([1.2, 3.8], vertical_alignment="center")
+    abrir_modal_exclusao = False
+
+    if eh_edicao and pode_excluir:
+        col_voltar, col_titulo, col_del_topo = st.columns([1.2, 2.8, 1.2], vertical_alignment="center")
+    else:
+        col_voltar, col_titulo = st.columns([1.2, 3.8], vertical_alignment="center")
+        col_del_topo = None
+
     with col_voltar:
         if st.button("⬅️ Voltar para Listagem", width="stretch", key=f"{prefixo}_btn_voltar"):
+            _fechar_modal_exclusao_checklist()
             _limpar_estado_prefixo(prefixo)
             st.session_state["chk_modo"] = "lista"
             st.session_state["chk_editar_id_ativo"] = None
             st.rerun()
     with col_titulo:
         if eh_edicao:
-            st.subheader(f"✏️ Checklist #{chk_id} — {chk_atual.get('Empresa') or 'Cliente'}")
+            st.subheader(f"✏️ Checklist #{chk_id} — {empresa_titulo}")
         else:
             st.subheader("📝 Novo Checklist de Visita Técnica")
+    if col_del_topo is not None:
+        with col_del_topo:
+            if st.button("🗑️ Excluir Checklist", width="stretch", key=f"{prefixo}_btn_pedir_del_topo"):
+                abrir_modal_exclusao = True
 
     if not eh_edicao and df_clientes.empty:
         st.warning("Cadastre pelo menos uma empresa na aba de Clientes antes de preencher o checklist.")
@@ -702,26 +760,19 @@ def _renderizar_formulario_checklist(
     if col_del is not None and pode_excluir and eh_edicao:
         with col_del:
             if st.button("🗑️ Excluir Checklist", width="stretch", key=f"{prefixo}_btn_pedir_del"):
-                st.session_state[f"{prefixo}_confirmar_del"] = True
+                abrir_modal_exclusao = True
 
-    if eh_edicao and pode_excluir and st.session_state.get(f"{prefixo}_confirmar_del"):
-        st.warning(f"⚠️ Tem certeza que deseja excluir definitivamente o **Checklist #{chk_id}**?")
-        cd1, cd2, _ = st.columns([1.3, 1.1, 2.6])
-        with cd1:
-            if st.button("🗑️ Sim, excluir definitivamente", type="primary", width="stretch", key=f"{prefixo}_btn_conf_del"):
-                conn = conectar_db()
-                conn.execute("DELETE FROM checklists_visita WHERE id = ?", (chk_id,))
-                conn.commit()
-                conn.close()
-                _limpar_estado_prefixo(prefixo)
-                st.session_state["chk_modo"] = "lista"
-                st.session_state["chk_editar_id_ativo"] = None
-                st.session_state["msg_sucesso_checklist"] = f"🗑️ Checklist #{chk_id} excluído com sucesso!"
-                st.rerun()
-        with cd2:
-            if st.button("Cancelar", width="stretch", key=f"{prefixo}_btn_canc_del"):
-                st.session_state[f"{prefixo}_confirmar_del"] = False
-                st.rerun()
+    if eh_edicao and pode_excluir and abrir_modal_exclusao:
+        st.session_state["chk_modal_excluir"] = {
+            "id": chk_id,
+            "empresa": empresa_titulo,
+            "prefixo": prefixo,
+        }
+        _modal_confirmar_exclusao_checklist()
+    elif eh_edicao and pode_excluir and st.session_state.get("chk_modal_excluir"):
+        info_mod = st.session_state.get("chk_modal_excluir") or {}
+        if info_mod.get("id") == chk_id:
+            _modal_confirmar_exclusao_checklist()
 
 
 def renderizar_tela_checklist(pode_editar=True, pode_excluir=False):
@@ -885,6 +936,7 @@ def renderizar_tela_checklist(pode_editar=True, pode_excluir=False):
         idx_chk = int(linhas_chk[0])
         if 0 <= idx_chk < len(df_view):
             id_escolhido = int(df_view.iloc[idx_chk]["ID"])
+            _fechar_modal_exclusao_checklist()
             _limpar_estado_prefixo(f"chk_ed_{id_escolhido}")
             st.session_state["chk_modo"] = "edicao"
             st.session_state["chk_editar_id_ativo"] = id_escolhido
