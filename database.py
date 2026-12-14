@@ -882,6 +882,63 @@ def obter_permissoes_perfil(perfil):
     }
 
 
+def obter_permissoes_usuario(usuario_id=None, usuario_login=None, perfil=None):
+    """Resolve permissões efetivas do usuário: usa personalização individual se definida, senão o padrão do perfil."""
+    perfil_efetivo = perfil
+    login_efetivo = str(usuario_login or "").strip().lower()
+    raw_custom = ""
+
+    if usuario_id is not None or login_efetivo:
+        conn = conectar_db()
+        try:
+            if usuario_id is not None:
+                row = conn.execute(
+                    "SELECT usuario, perfil, permissoes_custom_json FROM usuarios WHERE id = ?",
+                    (int(usuario_id),),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT usuario, perfil, permissoes_custom_json FROM usuarios WHERE LOWER(usuario) = ?",
+                    (login_efetivo,),
+                ).fetchone()
+            if row:
+                login_efetivo = str(row[0] or login_efetivo).strip().lower()
+                if not perfil_efetivo:
+                    perfil_efetivo = row[1]
+                else:
+                    perfil_efetivo = row[1] or perfil_efetivo
+                raw_custom = str(row[2] or "").strip()
+        except Exception:
+            raw_custom = ""
+        finally:
+            conn.close()
+
+    base = obter_permissoes_perfil(perfil_efetivo)
+    base["personalizado"] = False
+
+    if raw_custom:
+        try:
+            custom = json.loads(raw_custom)
+            if isinstance(custom, dict):
+                telas = custom.get("telas")
+                if not isinstance(telas, list):
+                    telas = list(base.get("telas") or [])
+                else:
+                    telas = [str(t) for t in telas if str(t).strip()]
+                if login_efetivo == "admin" and "Usuários e Senhas" not in telas:
+                    telas.append("Usuários e Senhas")
+                return {
+                    "telas": telas,
+                    "pode_editar": bool(custom.get("pode_editar", base.get("pode_editar", False))),
+                    "pode_excluir": bool(custom.get("pode_excluir", base.get("pode_excluir", False))),
+                    "personalizado": True,
+                }
+        except Exception:
+            pass
+
+    return base
+
+
 def inicializar_db():
     conn = conectar_db()
     cursor = conn.cursor()
@@ -895,13 +952,16 @@ def inicializar_db():
             senha_hash TEXT NOT NULL,
             perfil TEXT DEFAULT 'Comercial / Atendimento',
             ativo INTEGER DEFAULT 1,
-            precisa_trocar_senha INTEGER DEFAULT 0
+            precisa_trocar_senha INTEGER DEFAULT 0,
+            permissoes_custom_json TEXT DEFAULT ''
         )
     """)
 
     colunas_usuarios = obter_colunas_tabela(conn, "usuarios")
     if "precisa_trocar_senha" not in colunas_usuarios:
         cursor.execute("ALTER TABLE usuarios ADD COLUMN precisa_trocar_senha INTEGER DEFAULT 0")
+    if "permissoes_custom_json" not in colunas_usuarios:
+        cursor.execute("ALTER TABLE usuarios ADD COLUMN permissoes_custom_json TEXT DEFAULT ''")
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS login_tentativas (

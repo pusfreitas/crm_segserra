@@ -9,6 +9,7 @@ from database import (
     hash_senha_eh_legado,
     validar_forca_senha,
     obter_permissoes_perfil,
+    obter_permissoes_usuario,
     ERROS_INTEGRIDADE,
 )
 from utils import renderizar_logo_segserra
@@ -124,6 +125,38 @@ def _salvar_permissoes_no_banco(perfil_alvo, telas_escolhidas, perm_editar, perm
     conn.close()
 
 
+def _salvar_permissoes_usuario_no_banco(usuario_id, telas_escolhidas, perm_editar, perm_excluir):
+    if st.session_state.get("perfil_usuario") != "Administrador":
+        raise PermissionError("Apenas administradores podem alterar permissões individuais de usuários.")
+    payload = json.dumps(
+        {
+            "telas": list(telas_escolhidas),
+            "pode_editar": bool(perm_editar),
+            "pode_excluir": bool(perm_excluir),
+        },
+        ensure_ascii=False,
+    )
+    conn = conectar_db()
+    conn.execute(
+        "UPDATE usuarios SET permissoes_custom_json = ? WHERE id = ?",
+        (payload, int(usuario_id)),
+    )
+    conn.commit()
+    conn.close()
+
+
+def _restaurar_permissoes_padrao_usuario_no_banco(usuario_id):
+    if st.session_state.get("perfil_usuario") != "Administrador":
+        raise PermissionError("Apenas administradores podem restaurar permissões de usuários.")
+    conn = conectar_db()
+    conn.execute(
+        "UPDATE usuarios SET permissoes_custom_json = '' WHERE id = ?",
+        (int(usuario_id),),
+    )
+    conn.commit()
+    conn.close()
+
+
 def renderizar_tela_login():
     col1, col2, col3 = st.columns([1, 1.15, 1])
     with col2:
@@ -201,7 +234,11 @@ def renderizar_tela_login():
                                 conn.close()
 
                                 precisa_trocar = bool(u_trocar) or (u_login == "admin" and senha_input == "1234")
-                                perms = obter_permissoes_perfil(u_perfil)
+                                perms = obter_permissoes_usuario(
+                                    usuario_id=int(uid),
+                                    usuario_login=u_login,
+                                    perfil=u_perfil,
+                                )
                                 telas_permitidas = perms.get("telas") or ["Dashboard"]
 
                                 st.session_state.logado = True
@@ -279,15 +316,24 @@ def realizar_logout():
 def renderizar_gestao_usuarios():
     st.title("👥 Usuários e Permissões")
 
+    if "msg_sucesso_usuario" in st.session_state:
+        msg_ok_u = st.session_state.pop("msg_sucesso_usuario")
+        st.success(msg_ok_u)
+        st.toast(msg_ok_u)
+
     perfil_logado = st.session_state.get("perfil_usuario", "Comercial / Atendimento")
-    perms_logado = obter_permissoes_perfil(perfil_logado)
+    perms_logado = obter_permissoes_usuario(
+        usuario_id=st.session_state.get("usuario_id"),
+        usuario_login=st.session_state.get("usuario_atual"),
+        perfil=perfil_logado,
+    )
     pode_editar = perms_logado.get("pode_editar", False)
 
     if perfil_logado == "Administrador":
         aba_equipe, aba_permissoes, aba_minha_senha = st.tabs(
             [
                 "👥 Cadastrar e Gerenciar Equipe",
-                "🛡️ Permissões por Perfil",
+                "🛡️ Permissões (Perfil e Usuário)",
                 "🔑 Alterar Minha Senha",
             ]
         )
@@ -336,7 +382,9 @@ def renderizar_gestao_usuarios():
                                 )
                                 conn.commit()
                                 conn.close()
-                                st.success(f"✅ Usuário '{login_limpo}' criado com sucesso!")
+                                st.session_state["msg_sucesso_usuario"] = (
+                                    f"✅ Usuário '{novo_nome.strip()}' ({login_limpo}) cadastrado com sucesso!"
+                                )
                                 st.rerun()
                             except ERROS_INTEGRIDADE:
                                 st.error("Este login de usuário já existe no sistema!")
@@ -346,7 +394,7 @@ def renderizar_gestao_usuarios():
                 conn = conectar_db()
                 df_users = pd.read_sql_query(
                     """
-                    SELECT id, usuario, nome_completo, perfil, ativo
+                    SELECT id, usuario, nome_completo, perfil, ativo, permissoes_custom_json
                     FROM usuarios
                     ORDER BY id ASC
                     """,
@@ -355,13 +403,20 @@ def renderizar_gestao_usuarios():
                 conn.close()
 
                 if not df_users.empty:
-                    opcoes_u = {
-                        f"{r['nome_completo']} ({r['usuario']}) - {'🟢 Ativo' if r['ativo'] else '🔴 Inativo'}": r
-                        for _, r in df_users.iterrows()
-                    }
-                    user_sel_lbl = st.selectbox("Selecione o usuário:", list(opcoes_u.keys()), key="sel_edit_usuario_lbl")
-                    u_sel = opcoes_u[user_sel_lbl]
-                    uid_sel = int(u_sel["id"])
+                    mapa_u = {int(r["id"]): r for _, r in df_users.iterrows()}
+                    ids_u = list(mapa_u.keys())
+                    uid_sel = int(
+                        st.selectbox(
+                            "Selecione o usuário:",
+                            ids_u,
+                            format_func=lambda uid: (
+                                f"{mapa_u[uid]['nome_completo']} ({mapa_u[uid]['usuario']}) - "
+                                f"{'🟢 Ativo' if mapa_u[uid]['ativo'] else '🔴 Inativo'}"
+                            ),
+                            key="sel_edit_usuario_lbl",
+                        )
+                    )
+                    u_sel = mapa_u[uid_sel]
 
                     perfis_lista = list(PERFIS_PADRAO)
                     if u_sel["perfil"] not in perfis_lista:
@@ -382,7 +437,9 @@ def renderizar_gestao_usuarios():
                             btn_del = st.form_submit_button("🗑️ Excluir Usuário", width="stretch")
 
                         if btn_upd:
-                            if uid_sel == st.session_state.get("usuario_id") and not ed_ativo:
+                            if not ed_nome.strip():
+                                st.error("O Nome Completo é obrigatório.")
+                            elif uid_sel == st.session_state.get("usuario_id") and not ed_ativo:
                                 st.error("Você não pode desativar o seu próprio usuário logado!")
                             elif ed_nova_senha.strip():
                                 ok_forca, msg_forca = validar_forca_senha(ed_nova_senha.strip())
@@ -408,7 +465,12 @@ def renderizar_gestao_usuarios():
                                     _limpar_tentativas_login(conn, str(u_sel["usuario"]).lower())
                                     conn.commit()
                                     conn.close()
-                                    st.success("✅ Usuário e senha atualizados com sucesso!")
+                                    if uid_sel == st.session_state.get("usuario_id"):
+                                        st.session_state.nome_usuario = ed_nome.strip()
+                                        st.session_state.perfil_usuario = ed_perfil
+                                    st.session_state["msg_sucesso_usuario"] = (
+                                        f"✅ Cadastro e senha do usuário '{ed_nome.strip()}' alterados com sucesso!"
+                                    )
                                     st.rerun()
                             else:
                                 conn = conectar_db()
@@ -418,7 +480,12 @@ def renderizar_gestao_usuarios():
                                 )
                                 conn.commit()
                                 conn.close()
-                                st.success("✅ Usuário atualizado com sucesso!")
+                                if uid_sel == st.session_state.get("usuario_id"):
+                                    st.session_state.nome_usuario = ed_nome.strip()
+                                    st.session_state.perfil_usuario = ed_perfil
+                                st.session_state["msg_sucesso_usuario"] = (
+                                    f"✅ Alterações no cadastro de '{ed_nome.strip()}' salvas com sucesso!"
+                                )
                                 st.rerun()
 
                         if btn_del:
@@ -431,7 +498,9 @@ def renderizar_gestao_usuarios():
                                 conn.execute("DELETE FROM usuarios WHERE id = ?", (uid_sel,))
                                 conn.commit()
                                 conn.close()
-                                st.success("🗑️ Usuário excluído com sucesso!")
+                                st.session_state["msg_sucesso_usuario"] = (
+                                    f"🗑️ Usuário '{u_sel['nome_completo']}' ({u_sel['usuario']}) excluído com sucesso!"
+                                )
                                 st.rerun()
 
             st.divider()
@@ -439,7 +508,7 @@ def renderizar_gestao_usuarios():
             conn = conectar_db()
             df_exib = pd.read_sql_query(
                 """
-                SELECT id, usuario, nome_completo, perfil, ativo
+                SELECT id, usuario, nome_completo, perfil, ativo, permissoes_custom_json
                 FROM usuarios
                 ORDER BY id ASC
                 """,
@@ -448,6 +517,9 @@ def renderizar_gestao_usuarios():
             conn.close()
             if not df_exib.empty:
                 df_exib["Status"] = df_exib["ativo"].apply(lambda x: "🟢 Ativo" if x == 1 else "🔴 Inativo")
+                df_exib["Permissões"] = df_exib["permissoes_custom_json"].apply(
+                    lambda x: "🎨 Personalizada" if str(x or "").strip() else "🛡️ Padrão do Perfil"
+                )
                 df_exib = df_exib.rename(
                     columns={
                         "id": "ID",
@@ -455,39 +527,150 @@ def renderizar_gestao_usuarios():
                         "nome_completo": "Nome Completo",
                         "perfil": "Perfil de Acesso",
                     }
-                )[["ID", "Nome Completo", "Login", "Perfil de Acesso", "Status"]]
+                )[["ID", "Nome Completo", "Login", "Perfil de Acesso", "Permissões", "Status"]]
                 st.dataframe(df_exib, width="stretch", hide_index=True, alt="Lista de usuários cadastrados")
 
-    # --- ABA 2: PERMISSÕES POR PERFIL ---
+    # --- ABA 2: PERMISSÕES (PADRÃO DO PERFIL + INDIVIDUAL POR USUÁRIO) ---
     if aba_permissoes is not None:
         with aba_permissoes:
-            st.subheader("🛡️ Permissões por Perfil de Acesso")
-            perfil_alvo = st.selectbox("Selecione o perfil para configurar:", PERFIS_PADRAO, key="sel_perfil_perm")
-            perms_atuais = obter_permissoes_perfil(perfil_alvo)
-
-            telas_marcas_padrao = [t for t in (perms_atuais.get("telas") or []) if t in TODAS_TELAS_SISTEMA]
-            with st.form(f"form_perm_{perfil_alvo}"):
-                telas_escolhidas = st.multiselect(
-                    "Telas autorizadas no menu:",
-                    TODAS_TELAS_SISTEMA,
-                    default=telas_marcas_padrao,
+            with st.container(border=True):
+                st.subheader("🛡️ 1. Permissões Padrão por Perfil")
+                st.caption(
+                    "Define o acesso padrão aplicado automaticamente a todos os usuários de um perfil que não possuam personalização individual."
                 )
-                c_p1, c_p2 = st.columns(2)
-                with c_p1:
-                    perm_editar = st.checkbox(
-                        "Pode alterar/editar registros", value=bool(perms_atuais.get("pode_editar", False))
-                    )
-                with c_p2:
-                    perm_excluir = st.checkbox(
-                        "Pode excluir registros", value=bool(perms_atuais.get("pode_excluir", False))
-                    )
+                perfil_alvo = st.selectbox("Selecione o perfil para configurar:", PERFIS_PADRAO, key="sel_perfil_perm")
+                perms_atuais = obter_permissoes_perfil(perfil_alvo)
 
-                if st.form_submit_button("💾 Salvar Permissões do Perfil", type="primary"):
-                    if perfil_alvo == "Administrador" and "Usuários e Senhas" not in telas_escolhidas:
-                        telas_escolhidas.append("Usuários e Senhas")
-                    _salvar_permissoes_no_banco(perfil_alvo, telas_escolhidas, perm_editar, perm_excluir)
-                    st.success(f"✅ Permissões do perfil '{perfil_alvo}' salvas!")
-                    st.rerun()
+                telas_marcas_padrao = [t for t in (perms_atuais.get("telas") or []) if t in TODAS_TELAS_SISTEMA]
+                with st.form(f"form_perm_{perfil_alvo}"):
+                    telas_escolhidas = st.multiselect(
+                        "Telas autorizadas no menu:",
+                        TODAS_TELAS_SISTEMA,
+                        default=telas_marcas_padrao,
+                    )
+                    c_p1, c_p2 = st.columns(2)
+                    with c_p1:
+                        perm_editar = st.checkbox(
+                            "Pode alterar/editar registros", value=bool(perms_atuais.get("pode_editar", False))
+                        )
+                    with c_p2:
+                        perm_excluir = st.checkbox(
+                            "Pode excluir registros", value=bool(perms_atuais.get("pode_excluir", False))
+                        )
+
+                    if st.form_submit_button("💾 Salvar Permissões Padrão do Perfil", type="primary"):
+                        if perfil_alvo == "Administrador" and "Usuários e Senhas" not in telas_escolhidas:
+                            telas_escolhidas.append("Usuários e Senhas")
+                        _salvar_permissoes_no_banco(perfil_alvo, telas_escolhidas, perm_editar, perm_excluir)
+                        st.session_state["msg_sucesso_usuario"] = (
+                            f"✅ Permissões padrão do perfil '{perfil_alvo}' salvas com sucesso!"
+                        )
+                        st.rerun()
+
+            st.write("")
+
+            with st.container(border=True):
+                st.subheader("👤 2. Permissões Individuais por Usuário")
+                st.caption(
+                    "Personalize o acesso de um usuário específico sem alterar o padrão do perfil. "
+                    "Você pode voltar ao padrão do perfil a qualquer momento."
+                )
+                conn = conectar_db()
+                df_u_perm = pd.read_sql_query(
+                    """
+                    SELECT id, usuario, nome_completo, perfil, ativo, permissoes_custom_json
+                    FROM usuarios
+                    ORDER BY id ASC
+                    """,
+                    conn,
+                )
+                conn.close()
+
+                if not df_u_perm.empty:
+                    mapa_u_perm = {int(r["id"]): r for _, r in df_u_perm.iterrows()}
+                    ids_u_perm = list(mapa_u_perm.keys())
+                    uid_p = int(
+                        st.selectbox(
+                            "Selecione o usuário para personalizar permissões:",
+                            ids_u_perm,
+                            format_func=lambda uid: (
+                                f"{mapa_u_perm[uid]['nome_completo']} ({mapa_u_perm[uid]['usuario']}) — "
+                                f"{mapa_u_perm[uid]['perfil']} "
+                                f"[{'Personalizada' if str(mapa_u_perm[uid]['permissoes_custom_json'] or '').strip() else 'Padrão do Perfil'}]"
+                            ),
+                            key="sel_usuario_perm_indiv",
+                        )
+                    )
+                    u_p_sel = mapa_u_perm[uid_p]
+                    login_p = str(u_p_sel["usuario"] or "").strip().lower()
+                    perfil_p = str(u_p_sel["perfil"] or "Comercial / Atendimento")
+
+                    perms_u_atuais = obter_permissoes_usuario(
+                        usuario_id=uid_p,
+                        usuario_login=login_p,
+                        perfil=perfil_p,
+                    )
+                    eh_custom = bool(perms_u_atuais.get("personalizado"))
+
+                    if eh_custom:
+                        st.info(
+                            f"🎨 **{u_p_sel['nome_completo']}** está usando **permissões personalizadas** "
+                            f"(sobrescrevendo o padrão do perfil *{perfil_p}*)."
+                        )
+                    else:
+                        st.caption(
+                            f"🛡️ **{u_p_sel['nome_completo']}** está herdando as permissões padrão do perfil **{perfil_p}**. "
+                            "Altere abaixo e salve para aplicar regras exclusivas a este usuário."
+                        )
+
+                    telas_u_ini = [t for t in (perms_u_atuais.get("telas") or []) if t in TODAS_TELAS_SISTEMA]
+                    with st.form(f"form_perm_usuario_{uid_p}_{int(eh_custom)}"):
+                        telas_u_esc = st.multiselect(
+                            "Telas autorizadas no menu para este usuário:",
+                            TODAS_TELAS_SISTEMA,
+                            default=telas_u_ini,
+                        )
+                        cu1, cu2 = st.columns(2)
+                        with cu1:
+                            u_perm_ed = st.checkbox(
+                                "Pode alterar/editar registros",
+                                value=bool(perms_u_atuais.get("pode_editar", False)),
+                            )
+                        with cu2:
+                            u_perm_ex = st.checkbox(
+                                "Pode excluir registros",
+                                value=bool(perms_u_atuais.get("pode_excluir", False)),
+                            )
+
+                        cb_u1, cb_u2 = st.columns([1.6, 1.2])
+                        with cb_u1:
+                            salvar_u_perm = st.form_submit_button(
+                                "💾 Salvar Permissões deste Usuário",
+                                type="primary",
+                                width="stretch",
+                            )
+                        with cb_u2:
+                            restaurar_u_perm = st.form_submit_button(
+                                "🔄 Restaurar Padrão do Perfil",
+                                width="stretch",
+                                disabled=not eh_custom,
+                            )
+
+                        if salvar_u_perm:
+                            if (login_p == "admin" or uid_p == st.session_state.get("usuario_id")) and "Usuários e Senhas" not in telas_u_esc:
+                                telas_u_esc.append("Usuários e Senhas")
+                            _salvar_permissoes_usuario_no_banco(uid_p, telas_u_esc, u_perm_ed, u_perm_ex)
+                            st.session_state["msg_sucesso_usuario"] = (
+                                f"✅ Permissões individuais de '{u_p_sel['nome_completo']}' salvas com sucesso!"
+                            )
+                            st.rerun()
+
+                        if restaurar_u_perm and eh_custom:
+                            _restaurar_permissoes_padrao_usuario_no_banco(uid_p)
+                            st.session_state["msg_sucesso_usuario"] = (
+                                f"🔄 Permissões de '{u_p_sel['nome_completo']}' restauradas para o padrão do perfil '{perfil_p}'!"
+                            )
+                            st.rerun()
 
     # --- ABA 3: ALTERAR MINHA SENHA ---
     with aba_minha_senha:

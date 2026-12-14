@@ -2,7 +2,7 @@ import os
 import html
 import logging
 import streamlit as st
-from database import inicializar_db, obter_permissoes_perfil
+from database import inicializar_db, obter_permissoes_usuario
 from utils import aplicar_identidade_visual, renderizar_logo_segserra
 from tela_login import (
     renderizar_tela_login,
@@ -77,7 +77,11 @@ try:
             renderizar_troca_senha_obrigatoria()
         else:
             perfil_atual = st.session_state.get("perfil_usuario") or "Comercial / Atendimento"
-            perms = obter_permissoes_perfil(perfil_atual)
+            perms = obter_permissoes_usuario(
+                usuario_id=st.session_state.get("usuario_id"),
+                usuario_login=st.session_state.get("usuario_atual"),
+                perfil=perfil_atual,
+            )
             telas_autorizadas = [t for t in ORDEM_MENU if t in (perms.get("telas") or [])]
 
             # Garante que Dashboard apareça no menu mesmo se o registro antigo do perfil no banco não o listava
@@ -228,6 +232,7 @@ try:
                 "Agenda & Follow-ups",
                 "Emissão de Propostas",
                 "Checklist Visita Técnica",
+                "Usuários e Senhas",
             ):
                 renderizar_alerta_dia_topo()
 
