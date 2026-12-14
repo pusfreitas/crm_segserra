@@ -11,7 +11,7 @@ try:
 except Exception:
     Image = None
 
-from database import obter_modelo_checklist
+from database import obter_medida_padrao_por_codigo, obter_modelo_checklist
 
 RELATORIO_EMPRESA_NOME = "SEGSERRA GESTAO EM SAUDE MEDICINA E SEGURANCA DO TRABALHO LTDA"
 RELATORIO_EMPRESA_ENDERECO = "Rua Cavalheiro Horácio Mônaco, 200 - 2° andar - Centro - Bento Gonçalves - RS"
@@ -199,6 +199,15 @@ def extrair_medidas_do_checklist(chk_dict, modelo_atual=None):
     except Exception:
         ncs = []
 
+    modelo_ref = modelo_atual if modelo_atual is not None else obter_modelo_checklist()
+    mapa_medidas_modelo = {}
+    for g_ref in modelo_ref or []:
+        for p_ref in g_ref.get("perguntas") or []:
+            c_ref = str(p_ref.get("codigo") or "").strip()
+            m_ref = str(p_ref.get("medida_padrao") or "").strip()
+            if c_ref and m_ref:
+                mapa_medidas_modelo[c_ref] = m_ref
+
     grupos = None
     raw_snap = str(chk_dict.get("modelo_snapshot_json") or "").strip()
     if raw_snap:
@@ -210,7 +219,7 @@ def extrair_medidas_do_checklist(chk_dict, modelo_atual=None):
             grupos = None
 
     if not grupos:
-        grupos = modelo_atual if modelo_atual is not None else obter_modelo_checklist()
+        grupos = modelo_ref
 
     medidas = []
     codigos_vistos = set()
@@ -226,7 +235,16 @@ def extrair_medidas_do_checklist(chk_dict, modelo_atual=None):
             txt = str(perg.get("texto") or "").strip()
             codigos_vistos.add(cod)
             if respostas.get(cod) == "Não":
-                medida_txt = f"{sigla} ({cod}) - {txt}" if sigla else f"{cod} - {txt}"
+                if "medida_padrao" in perg:
+                    med_pad = str(perg.get("medida_padrao") or "").strip()
+                else:
+                    med_pad = mapa_medidas_modelo.get(cod) or obter_medida_padrao_por_codigo(cod)
+
+                if med_pad:
+                    medida_txt = med_pad
+                else:
+                    medida_txt = f"{sigla} ({cod}) - {txt}" if sigla else f"{cod} - {txt}"
+
                 medidas.append(
                     {
                         "medida": medida_txt,
@@ -259,9 +277,10 @@ def extrair_medidas_do_checklist(chk_dict, modelo_atual=None):
     # Preserva respostas 'Não' legadas fora do modelo atual
     for cod, resp in respostas.items():
         if str(cod) not in codigos_vistos and resp == "Não":
+            med_leg = mapa_medidas_modelo.get(str(cod)) or obter_medida_padrao_por_codigo(str(cod))
             medidas.append(
                 {
-                    "medida": f"Item {cod} - Pendência identificada na visita técnica.",
+                    "medida": med_leg or f"Item {cod} - Pendência identificada na visita técnica.",
                     "responsavel": "Empresa",
                     "prazo": "A definir",
                     "status": "Pendente",

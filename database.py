@@ -317,6 +317,103 @@ MODELO_CHECKLIST_PADRAO = [
     },
 ]
 
+MEDIDAS_PADRAO_CHECKLIST_POR_CODIGO = {
+    # NR-1 – GRO / PGR
+    "1.1": "Realizar renovação do PGR e disponibilizar para os colaboradores.",
+    "1.2": "Atualizar e disponibilizar o Inventário de Riscos Ocupacionais conforme NR-01.",
+    "1.3": "Atualizar e acompanhar o Plano de Ação do PGR com responsáveis e prazos definidos.",
+    # NR-5 – CIPA
+    "2.1": "Constituir e regularizar a CIPA ou designação de representante conforme previsto na NR-05.",
+    "2.2": "Definir colaborador para realização do treinamento de NR5 - CIPA Designado.",
+    # NR-6 – EPI
+    "3.1": "Fornecer EPIs adequados aos riscos de cada atividade e orientar quanto ao uso obrigatório (NR-06).",
+    "3.2": "Substituir ou regularizar EPIs garantindo Certificado de Aprovação (CA) válido conforme NR-06.",
+    "3.3": "Implementar e manter atualizado o controle formal de entrega e substituição de EPIs com assinatura dos colaboradores.",
+    # NR-7 – PCMSO
+    "4.1": "Elaborar ou renovar o PCMSO vigente conforme requisitos da NR-07.",
+    "4.2": "Regularizar os exames ocupacionais vencidos, garantindo a realização dentro dos prazos previstos no PCMSO.",
+    "4.3": "Organizar e manter os Atestados de Saúde Ocupacional (ASOs) disponíveis para consulta e fiscalização.",
+    # NR-9 – AGENTES OCUPACIONAIS
+    "5.1": "Realizar as avaliações quantitativas dos agentes ocupacionais aplicáveis aos setores da empresa (NR-09).",
+    "5.2": "Implementar e monitorar as medidas de controle coletivas e administrativas para os riscos identificados.",
+    "5.3": "Identificar corretamente todos os produtos químicos com rotulagem preventiva e informações de segurança.",
+    "5.4": "Disponibilizar as Fichas com Dados de Segurança (FDS/FISPQ) atualizadas nos locais de uso e armazenamento.",
+    # NR-10 – INSTALAÇÕES ELÉTRICAS
+    "6.1": "Identificar os circuitos e manter todos os quadros elétricos devidamente fechados e sinalizados (NR-10).",
+    "6.2": "Eliminar fios expostos, emendas inadequadas e improvisações nas instalações elétricas.",
+    "6.3": "Substituir ou reparar tomadas, plugues e extensões danificadas, garantindo condições seguras de uso.",
+    "6.4": "Providenciar e verificar o sistema de aterramento elétrico das máquinas e equipamentos aplicáveis.",
+    "6.5": "Garantir que serviços em instalações elétricas sejam executados exclusivamente por profissionais capacitados e autorizados (NR-10).",
+    "6.6": "Instalar sinalização de advertência de risco elétrico em quadros, painéis e áreas energizadas.",
+    # NR-11 – MOVIMENTAÇÃO / ARMAZENAGEM
+    "7.1": "Realizar manutenção corretiva e preventiva nas empilhadeiras para operação em condições seguras (NR-11).",
+    "7.2": "Capacitar e formalizar a autorização dos operadores de empilhadeira conforme NR-11.",
+    "7.3": "Implantar checklist diário de inspeção pré-operacional das empilhadeiras.",
+    "7.4": "Identificar de forma visível a capacidade máxima de carga nas empilhadeiras e estruturas de armazenagem.",
+    "7.5": "Reorganizar o empilhamento e armazenamento de materiais garantindo estabilidade e segurança.",
+    "7.6": "Manter os corredores de circulação desobstruídos e devidamente demarcados.",
+    "7.7": "Demarcar faixas exclusivas e implementar medidas de proteção para pedestres nas áreas de circulação de empilhadeiras.",
+    # NR-12 – MÁQUINAS E EQUIPAMENTOS
+    "8.1": "Instalar proteções fixas ou móveis nas partes móveis e zonas de transmissão de força das máquinas (NR-12).",
+    "8.2": "Revisar e restabelecer o funcionamento adequado de todas as proteções instaladas nas máquinas.",
+    "8.3": "Instalar dispositivos de parada de emergência acessíveis e sinalizados nas máquinas aplicáveis (NR-12).",
+    "8.4": "Realizar manutenção e testes periódicos nos sistemas de segurança das máquinas e equipamentos.",
+    "8.5": "Proteger e enclausurar adequadamente todas as zonas de perigo das máquinas.",
+    "8.6": "Identificar as máquinas e equipamentos com placas, sinalização de segurança e procedimentos operacionais.",
+    "8.7": "Estabelecer procedimentos seguros para atividades de manutenção em máquinas e equipamentos.",
+    "8.8": "Implantar procedimento de bloqueio e etiquetagem de energias perigosas (LOTO) durante intervenções e manutenções.",
+    "8.9": "Realizar capacitação específica dos operadores para operação segura das máquinas conforme NR-12.",
+    "8.10": "Remover adaptações e improvisações inseguras, adequando os equipamentos às exigências da NR-12.",
+    # NR-13 – VASOS DE PRESSÃO / COMPRESSORES
+    "9.1": "Organizar e manter disponível o prontuário, registro de segurança e documentação dos vasos de pressão/compressores (NR-13).",
+    "9.2": "Realizar a inspeção de segurança periódica dos vasos de pressão e compressores dentro do prazo legal (NR-13).",
+    # NR-15/16 – INSALUBRIDADE / PERICULOSIDADE
+    "10.1": "Elaborar ou atualizar o Laudo Técnico de Insalubridade e Periculosidade (LTIP) conforme NR-15 e NR-16.",
+    # NR-20 – INFLAMÁVEIS / COMBUSTÍVEIS
+    "11.1": "Identificar adequadamente todos os produtos inflamáveis e combustíveis armazenados e manuseados (NR-20).",
+    "11.2": "Adequar o armazenamento de tintas, solventes e inflamáveis em local apropriado com contenção.",
+    "11.3": "Disponibilizar as Fichas com Dados de Segurança (FDS/FISPQ) de todos os inflamáveis e combustíveis.",
+    "11.4": "Providenciar local exclusivo, protegido e adequadamente ventilado para armazenamento de inflamáveis.",
+    "11.5": "Instalar sinalização de segurança (risco de inflamáveis e proibição de fontes de ignição) nas áreas de armazenamento.",
+    "11.6": "Manter todos os recipientes de inflamáveis corretamente rotulados e hermeticamente fechados.",
+    "11.7": "Realizar capacitação em NR-20 para os colaboradores expostos ao manuseio e armazenamento de inflamáveis.",
+    # CILINDROS – OXIGÊNIO / GASES DE SOLDA
+    "11.8": "Identificar claramente todos os cilindros de gases industriais (cheios, vazios e tipo de gás).",
+    "11.9": "Fixar todos os cilindros de gases com correntes ou cintas adequadas para evitar queda e tombamento.",
+    "11.10": "Armazenar os cilindros de gases afastados de fontes de calor, chamas abertas e materiais combustíveis.",
+    # GLP – EMPILHADEIRAS
+    "11.11": "Verificar e garantir a correta fixação dos cilindros de GLP nas empilhadeiras.",
+    "11.12": "Definir e adequar local ventilado e sinalizado para a troca segura de cilindros de GLP.",
+    # NR-23 – PROTEÇÃO CONTRA INCÊNDIO
+    "12.1": "Providenciar, recarregar ou adequar os extintores de incêndio conforme a classe de risco do local (NR-23).",
+    "12.2": "Sinalizar (parede e piso) e manter totalmente desobstruído o acesso aos extintores de incêndio.",
+    "12.3": "Desobstruir imediatamente todas as saídas de emergência, mantendo-as livres e destravadas.",
+    "12.4": "Instalar ou adequar a sinalização fotoluminescente e iluminação das rotas de fuga.",
+    "12.5": "Realizar inspeção e manutenção nos sistemas de prevenção e combate a incêndio.",
+    "12.6": "Elaborar, renovar ou regularizar o Plano de Prevenção e Proteção Contra Incêndio (PPCI).",
+    "12.7": "Realizar Treinamento de Prevenção e Combate a Incêndio (TPCI / RT-15) para a equipe designada.",
+    # NR-24 – CONDIÇÕES SANITÁRIAS E CONFORTO
+    "13.1": "Adequar a higienização, conservação e itens de higiene dos sanitários conforme NR-24.",
+    "13.2": "Garantir fornecimento contínuo de água potável em condições higiênicas aos colaboradores (NR-24).",
+    "13.3": "Adequar as instalações e armários dos vestiários conforme exigências da NR-24.",
+    "13.4": "Adequar o local destinado às refeições garantindo limpeza, conforto e estrutura conforme NR-24.",
+    # NR-33 – ESPAÇOS CONFINADOS
+    "14.1": "Realizar o cadastro e identificação formal de todos os espaços confinados da unidade (NR-33).",
+    "14.2": "Instalar sinalização permanente de perigo e acesso restrito em todos os espaços confinados.",
+    "14.3": "Elaborar e implantar procedimento operacional seguro para entrada e trabalho em espaços confinados.",
+    "14.4": "Garantir avaliação atmosférica prévia e contínua com medidor calibrado antes e durante entradas em espaços confinados.",
+    "14.5": "Realizar capacitação NR-33 para trabalhadores autorizados, vigias e supervisores de entrada.",
+    "14.6": "Emitir e arquivar a Permissão de Entrada e Trabalho (PET) para todas as atividades em espaços confinados.",
+    "14.7": "Elaborar e manter atualizado o plano de emergência e resgate para espaços confinados (NR-33).",
+    # NR-35 – TRABALHO EM ALTURA
+    "15.1": "Realizar capacitação em NR-35 (Trabalho em Altura) para todos os colaboradores envolvidos na atividade.",
+    "15.2": "Realizar Análise de Risco (AR) e emitir Permissão de Trabalho (PT) antes de toda atividade em altura.",
+    "15.3": "Disponibilizar equipamentos de proteção contra quedas (cinto paraquedista, talabarte/trava-quedas) adequados à atividade.",
+    "15.4": "Inspecionar periodicamente e substituir equipamentos contra quedas que apresentem desgaste ou avarias.",
+    "15.5": "Adequar ou substituir escadas e plataformas garantindo estabilidade, guarda-corpo e condições seguras de uso.",
+    "15.6": "Elaborar e divulgar procedimento de emergência e resgate para trabalhos em altura (NR-35).",
+}
+
 ITENS_CHECKLIST_SST = [
     (p["codigo"], p["texto"])
     for g in MODELO_CHECKLIST_PADRAO
@@ -998,9 +1095,33 @@ def inicializar_db():
     conn.close()
 
 
+def obter_medida_padrao_por_codigo(codigo):
+    """Retorna a medida padrão sugerida para um código de item do checklist (ex.: '1.1', '2.2')."""
+    return str(MEDIDAS_PADRAO_CHECKLIST_POR_CODIGO.get(str(codigo or "").strip()) or "")
+
+
+def _enriquecer_medidas_padrao_modelo(grupos):
+    """Garante o campo 'medida_padrao' nas perguntas sem sobrescrever edições já salvas pelo usuário."""
+    saida = []
+    for g in grupos or []:
+        g_copia = dict(g)
+        pergs_novas = []
+        for p in g.get("perguntas") or []:
+            p_copia = dict(p)
+            if "medida_padrao" not in p_copia:
+                p_copia["medida_padrao"] = obter_medida_padrao_por_codigo(p_copia.get("codigo"))
+            else:
+                p_copia["medida_padrao"] = str(p_copia.get("medida_padrao") or "")
+            pergs_novas.append(p_copia)
+        g_copia["perguntas"] = pergs_novas
+        saida.append(g_copia)
+    return saida
+
+
 def obter_modelo_checklist_padrao():
-    """Retorna cópia profunda do modelo padrão de grupos e perguntas de SST."""
-    return json.loads(json.dumps(MODELO_CHECKLIST_PADRAO, ensure_ascii=False))
+    """Retorna cópia profunda do modelo padrão de grupos e perguntas de SST com medidas padrão."""
+    base = json.loads(json.dumps(MODELO_CHECKLIST_PADRAO, ensure_ascii=False))
+    return _enriquecer_medidas_padrao_modelo(base)
 
 
 def obter_modelo_checklist():
@@ -1010,7 +1131,7 @@ def obter_modelo_checklist():
         try:
             dados = json.loads(raw)
             if isinstance(dados, list) and len(dados) > 0:
-                return dados
+                return _enriquecer_medidas_padrao_modelo(dados)
         except Exception:
             pass
     return obter_modelo_checklist_padrao()
@@ -1066,9 +1187,33 @@ def salvar_configuracao(chave, valor):
     conn.close()
 
 
+def obter_medida_padrao_por_codigo(codigo):
+    """Retorna a medida padrão sugerida para um código de item do checklist (ex.: '1.1', '2.2')."""
+    return str(MEDIDAS_PADRAO_CHECKLIST_POR_CODIGO.get(str(codigo or "").strip()) or "")
+
+
+def _enriquecer_medidas_padrao_modelo(grupos):
+    """Garante o campo 'medida_padrao' nas perguntas sem sobrescrever edições já salvas pelo usuário."""
+    saida = []
+    for g in grupos or []:
+        g_copia = dict(g)
+        pergs_novas = []
+        for p in g.get("perguntas") or []:
+            p_copia = dict(p)
+            if "medida_padrao" not in p_copia:
+                p_copia["medida_padrao"] = obter_medida_padrao_por_codigo(p_copia.get("codigo"))
+            else:
+                p_copia["medida_padrao"] = str(p_copia.get("medida_padrao") or "")
+            pergs_novas.append(p_copia)
+        g_copia["perguntas"] = pergs_novas
+        saida.append(g_copia)
+    return saida
+
+
 def obter_modelo_checklist_padrao():
-    """Retorna cópia profunda do modelo padrão de grupos e perguntas de SST."""
-    return json.loads(json.dumps(MODELO_CHECKLIST_PADRAO, ensure_ascii=False))
+    """Retorna cópia profunda do modelo padrão de grupos e perguntas de SST com medidas padrão."""
+    base = json.loads(json.dumps(MODELO_CHECKLIST_PADRAO, ensure_ascii=False))
+    return _enriquecer_medidas_padrao_modelo(base)
 
 
 def obter_modelo_checklist():
@@ -1078,7 +1223,7 @@ def obter_modelo_checklist():
         try:
             dados = json.loads(raw)
             if isinstance(dados, list) and len(dados) > 0:
-                return dados
+                return _enriquecer_medidas_padrao_modelo(dados)
         except Exception:
             pass
     return obter_modelo_checklist_padrao()

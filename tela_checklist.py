@@ -6,6 +6,7 @@ import pandas as pd
 import streamlit as st
 from database import (
     conectar_db,
+    obter_medida_padrao_por_codigo,
     obter_modelo_checklist,
     obter_modelo_checklist_padrao,
     salvar_modelo_checklist,
@@ -63,11 +64,17 @@ def _garantir_uids_modelo(grupos):
         ativo = bool(g.get("ativo", True))
         pergs = []
         for p_idx, p in enumerate(g.get("perguntas") or []):
+            cod_p = str(p.get("codigo") or f"{g_idx + 1}.{p_idx + 1}").strip()
+            if "medida_padrao" in p:
+                med_p = str(p.get("medida_padrao") or "").strip()
+            else:
+                med_p = obter_medida_padrao_por_codigo(cod_p)
             pergs.append(
                 {
                     "uid": str(p.get("uid") or uuid.uuid4().hex[:8]),
-                    "codigo": str(p.get("codigo") or f"{g_idx + 1}.{p_idx + 1}").strip(),
+                    "codigo": cod_p,
                     "texto": str(p.get("texto") or "").strip(),
+                    "medida_padrao": med_p,
                 }
             )
         normalizados.append(
@@ -92,8 +99,15 @@ def _limpar_uids_para_salvar(grupos):
         for p in g.get("perguntas") or []:
             txt = str(p.get("texto") or "").strip()
             cod = str(p.get("codigo") or "").strip()
+            med = str(p.get("medida_padrao") or "").strip()
             if txt:
-                pergs_limpas.append({"codigo": cod or "Item", "texto": txt})
+                pergs_limpas.append(
+                    {
+                        "codigo": cod or "Item",
+                        "texto": txt,
+                        "medida_padrao": med,
+                    }
+                )
         saida.append(
             {
                 "id": str(g.get("id") or f"grp_{uuid.uuid4().hex[:6]}"),
@@ -167,7 +181,8 @@ def _renderizar_editor_modelo_checklist():
             st.rerun()
 
     st.caption(
-        "Edite títulos, adicione/exclua grupos ou perguntas, reordene os blocos e clique em **Salvar Modelo do Questionário**. "
+        "Edite títulos, adicione/exclua grupos ou perguntas, defina a **Medida padrão (quando respondido 'Não')** "
+        "que entra automaticamente no Relatório de Medidas de Segurança e clique em **Salvar Modelo do Questionário**. "
         "Checklists já emitidos mantêm o histórico original intacto."
     )
 
@@ -206,6 +221,7 @@ def _renderizar_editor_modelo_checklist():
                                     "uid": uuid.uuid4().hex[:8],
                                     "codigo": f"{novo_idx}.1",
                                     "texto": "",
+                                    "medida_padrao": "",
                                 }
                             ],
                         }
@@ -247,14 +263,16 @@ def _renderizar_editor_modelo_checklist():
                 if st.button("🗑️ Grupo", key=f"{prefixo}_delg_{guid}", disabled=len(grupos) <= 1, width="stretch"):
                     acao_pendente = ("excluir_grupo", g_idx)
 
-            st.markdown("**Perguntas deste grupo**")
+            st.markdown("**Perguntas e Medidas Padrão deste grupo**")
             pergs = grp["perguntas"]
             for p_idx, perg in enumerate(pergs):
                 puid = perg["uid"]
                 cod_key = f"{prefixo}_pcod_{puid}"
                 txt_key = f"{prefixo}_ptxt_{puid}"
+                med_key = f"{prefixo}_pmed_{puid}"
                 st.session_state.setdefault(cod_key, perg["codigo"])
                 st.session_state.setdefault(txt_key, perg["texto"])
+                st.session_state.setdefault(med_key, str(perg.get("medida_padrao") or ""))
 
                 cp1, cp2, cp3 = st.columns([0.9, 4.2, 0.5], vertical_alignment="bottom")
                 with cp1:
@@ -273,6 +291,15 @@ def _renderizar_editor_modelo_checklist():
                 with cp3:
                     if st.button("✖", key=f"{prefixo}_delp_{puid}", help="Remover pergunta", width="stretch"):
                         acao_pendente = ("excluir_pergunta", g_idx, p_idx)
+
+                cm_esp, cm_med = st.columns([0.9, 4.7])
+                with cm_med:
+                    perg["medida_padrao"] = st.text_input(
+                        f"Medida padrão se 'Não' ({perg['codigo']})",
+                        key=med_key,
+                        placeholder="Medida padrão para o relatório quando respondido 'Não' (opcional)...",
+                        label_visibility="collapsed",
+                    )
 
             if st.button("➕ Adicionar Pergunta", key=f"{prefixo}_addp_{guid}"):
                 acao_pendente = ("adicionar_pergunta", g_idx)
@@ -295,7 +322,12 @@ def _renderizar_editor_modelo_checklist():
             g_i = acao_pendente[1]
             prox_cod = _sugerir_proximo_codigo(grupos[g_i]["perguntas"], g_i)
             grupos[g_i]["perguntas"].append(
-                {"uid": uuid.uuid4().hex[:8], "codigo": prox_cod, "texto": ""}
+                {
+                    "uid": uuid.uuid4().hex[:8],
+                    "codigo": prox_cod,
+                    "texto": "",
+                    "medida_padrao": "",
+                }
             )
         st.rerun()
 
@@ -835,10 +867,9 @@ def _renderizar_formulario_checklist(
             for perg in grp["perguntas"]:
                 cod = perg["codigo"]
                 txt = perg["texto"]
+                med_pad = str(perg.get("medida_padrao") or "").strip()
                 rk = f"{prefixo}_resp_{perg['uid']}"
                 col_item, col_resp = st.columns([3.0, 1.8], vertical_alignment="center")
-                with col_item:
-                    st.markdown(f"**{cod}** — {txt}")
                 with col_resp:
                     escolha = st.segmented_control(
                         f"Resposta {cod}",
@@ -851,6 +882,10 @@ def _renderizar_formulario_checklist(
                     )
                     if escolha in OPCOES_RESPOSTA:
                         respostas_dict[cod] = escolha
+                with col_item:
+                    st.markdown(f"**{cod}** — {txt}")
+                    if escolha == "Não" and med_pad:
+                        st.caption(f"↳ Medida padrão no relatório: {med_pad}")
 
             obs_k = f"{prefixo}_obsgrp_{gid}"
             obs_g = st.text_area(
