@@ -191,7 +191,7 @@ def renderizar_tela_login():
                         cursor = conn.cursor()
                         cursor.execute(
                             """
-                            SELECT id, usuario, nome_completo, senha_hash, perfil, ativo, precisa_trocar_senha
+                            SELECT id, usuario, nome_completo, senha_hash, perfil, ativo, precisa_trocar_senha, menu_fixo
                             FROM usuarios
                             WHERE LOWER(usuario) = ?
                             """,
@@ -209,7 +209,7 @@ def renderizar_tela_login():
                             else:
                                 st.error("Usuário ou senha incorretos!")
                         else:
-                            uid, u_login, u_nome, u_hash, u_perfil, u_ativo, u_trocar = user_row
+                            uid, u_login, u_nome, u_hash, u_perfil, u_ativo, u_trocar, u_menu_fixo = user_row
                             if not verificar_senha(senha_input, u_hash):
                                 tent = _registrar_falha_login(conn, usuario_input)
                                 conn.close()
@@ -247,8 +247,11 @@ def renderizar_tela_login():
                                 st.session_state.nome_usuario = u_nome
                                 st.session_state.perfil_usuario = u_perfil
                                 st.session_state.precisa_trocar_senha = precisa_trocar
-                                st.session_state.menu_fixo = False
+                                st.session_state.menu_fixo = bool(int(u_menu_fixo or 0))
                                 st.session_state.pop("chk_menu_fixo", None)
+                                st.session_state["_sync_sidebar_seq"] = int(
+                                    st.session_state.get("_sync_sidebar_seq", 0)
+                                ) + 1
                                 st.session_state.pagina_ativa = (
                                     "Dashboard" if "Dashboard" in telas_permitidas else telas_permitidas[0]
                                 )
@@ -311,6 +314,8 @@ def realizar_logout():
         "precisa_trocar_senha",
     ]:
         st.session_state[chave] = False if chave in ("logado", "precisa_trocar_senha") else None
+    st.session_state["menu_fixo"] = False
+    st.session_state.pop("chk_menu_fixo", None)
 
 
 def renderizar_gestao_usuarios():
@@ -369,8 +374,8 @@ def renderizar_gestao_usuarios():
                                 conn = conectar_db()
                                 conn.execute(
                                     """
-                                    INSERT INTO usuarios (usuario, nome_completo, senha_hash, perfil, ativo, precisa_trocar_senha)
-                                    VALUES (?, ?, ?, ?, 1, ?)
+                                    INSERT INTO usuarios (usuario, nome_completo, senha_hash, perfil, ativo, precisa_trocar_senha, menu_fixo)
+                                    VALUES (?, ?, ?, ?, 1, ?, 0)
                                     """,
                                     (
                                         login_limpo,

@@ -2,8 +2,12 @@ import os
 import html
 import logging
 import streamlit as st
-from database import inicializar_db, obter_permissoes_usuario
-from utils import aplicar_identidade_visual, renderizar_logo_segserra
+from database import inicializar_db, obter_permissoes_usuario, salvar_preferencia_menu_fixo
+from utils import (
+    aplicar_identidade_visual,
+    controlar_auto_ocultar_menu_lateral,
+    renderizar_logo_segserra,
+)
 from tela_login import (
     renderizar_tela_login,
     renderizar_troca_senha_obrigatoria,
@@ -46,11 +50,14 @@ MENU_VISUAL = {
 
 def _selecionar_pagina_sidebar(destino):
     st.session_state.pagina_ativa = destino
+    if not st.session_state.get("menu_fixo", False):
+        st.session_state["_sync_sidebar_seq"] = int(st.session_state.get("_sync_sidebar_seq", 0)) + 1
 
 st.set_page_config(
     page_title="SegSerra CRM - Gestão Comercial e SST",
     page_icon="➕",
     layout="wide",
+    initial_sidebar_state="expanded" if st.session_state.get("menu_fixo", False) else "collapsed",
 )
 
 try:
@@ -164,6 +171,10 @@ try:
                     )
                     if menu_fixo_ativo != st.session_state.menu_fixo:
                         st.session_state.menu_fixo = menu_fixo_ativo
+                        salvar_preferencia_menu_fixo(st.session_state.get("usuario_id"), menu_fixo_ativo)
+                        st.session_state["_sync_sidebar_seq"] = int(
+                            st.session_state.get("_sync_sidebar_seq", 0)
+                        ) + 1
                         st.rerun()
 
                     if st.session_state.usuario_atual:
@@ -259,6 +270,11 @@ try:
                 renderizar_tela_checklist(pode_editar=pode_ed, pode_excluir=pode_ex)
             elif pagina == "Usuários e Senhas":
                 renderizar_gestao_usuarios()
+
+            controlar_auto_ocultar_menu_lateral(
+                menu_fixo=st.session_state.menu_fixo,
+                sync_seq=st.session_state.get("_sync_sidebar_seq", 0),
+            )
 
 except Exception as e:
     logging.exception("Erro inesperado ao carregar o CRM SegSerra")

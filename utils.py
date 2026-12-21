@@ -264,7 +264,7 @@ def avaliar_status_followup(data_str):
         return "FUTURO", f"🟢 Próx. Contato: {data_str} (em {dias}d)"
 
 
-def aplicar_identidade_visual(menu_fixo=True):
+def aplicar_identidade_visual(menu_fixo=False):
     """Injeta o CSS oficial da SegSerra (Bree Serif + Paleta #2dd2cd) em todo o sistema."""
     css_sidebar_fixo = ""
     if menu_fixo:
@@ -274,8 +274,7 @@ def aplicar_identidade_visual(menu_fixo=True):
                 max-width: 260px !important;
                 transform: none !important;
             }
-            button[data-testid="stSidebarCollapseButton"],
-            button[data-testid="collapsedControl"] {
+            [data-testid="stSidebarCollapseButton"] {
                 display: none !important;
             }
         """
@@ -283,6 +282,10 @@ def aplicar_identidade_visual(menu_fixo=True):
     st.markdown(f"""
         <style>
         @import url('https://fonts.googleapis.com/css2?family=Bree+Serif&family=Inter:wght@400;500;600;700&display=swap');
+
+        iframe[height="0"] {{
+            display: none !important;
+        }}
 
         h1, h2, h3 {{
             font-family: 'Bree Serif', serif !important;
@@ -417,6 +420,91 @@ def _carregar_logo_recortada_b64():
             pass
     with open(caminho, "rb") as f:
         return base64.b64encode(f.read()).decode("utf-8")
+
+
+def controlar_auto_ocultar_menu_lateral(menu_fixo=False, sync_seq=0):
+    """Recolhe automaticamente o menu lateral quando 'Fixar menu lateral' estiver desabilitado."""
+    import streamlit.components.v1 as components
+
+    fixo_js = "true" if menu_fixo else "false"
+    seq_int = int(sync_seq or 0)
+    components.html(
+        f"""
+        <script>
+        (function() {{
+            try {{
+                var pWin = window.parent;
+                var doc = pWin.document;
+                if (!pWin.__segserraSidebarCtl) {{
+                    pWin.__segserraSidebarCtl = {{ menuFixo: {fixo_js}, lastSeq: -1, listenerOk: false }};
+                }}
+                var ctl = pWin.__segserraSidebarCtl;
+                ctl.menuFixo = {fixo_js};
+
+                function sidebarAberta() {{
+                    var sb = doc.querySelector('section[data-testid="stSidebar"]');
+                    return sb && sb.getAttribute('aria-expanded') === 'true';
+                }}
+                function btnRecolher() {{
+                    return doc.querySelector(
+                        '[data-testid="stSidebarCollapseButton"] button, button[data-testid="stSidebarCollapseButton"]'
+                    );
+                }}
+                function btnExpandir() {{
+                    return doc.querySelector(
+                        '[data-testid="stExpandSidebarButton"] button, button[data-testid="stExpandSidebarButton"], ' +
+                        '[data-testid="collapsedControl"] button, button[data-testid="collapsedControl"]'
+                    );
+                }}
+                function aplicarEstado() {{
+                    if (!ctl.menuFixo) {{
+                        if (sidebarAberta()) {{
+                            var bCol = btnRecolher();
+                            if (bCol) bCol.click();
+                        }}
+                    }} else {{
+                        if (!sidebarAberta()) {{
+                            var bExp = btnExpandir();
+                            if (bExp) bExp.click();
+                        }}
+                    }}
+                }}
+
+                if (ctl.lastSeq !== {seq_int}) {{
+                    ctl.lastSeq = {seq_int};
+                    aplicarEstado();
+                    setTimeout(aplicarEstado, 90);
+                    setTimeout(aplicarEstado, 240);
+                }}
+
+                if (!ctl.listenerOk) {{
+                    ctl.listenerOk = true;
+                    doc.addEventListener('click', function(ev) {{
+                        if (pWin.__segserraSidebarCtl && !pWin.__segserraSidebarCtl.menuFixo) {{
+                            var t = ev.target;
+                            if (!t || !t.closest) return;
+                            if (
+                                t.closest('section[data-testid="stSidebar"]') ||
+                                t.closest('[data-testid="stExpandSidebarButton"]') ||
+                                t.closest('[data-testid="collapsedControl"]') ||
+                                t.closest('[data-testid="stSidebarCollapseButton"]') ||
+                                t.closest('header[data-testid="stHeader"]')
+                            ) {{
+                                return;
+                            }}
+                            if (sidebarAberta()) {{
+                                var bCol = btnRecolher();
+                                if (bCol) bCol.click();
+                            }}
+                        }}
+                    }}, true);
+                }}
+            }} catch (e) {{}}
+        }})();
+        </script>
+        """,
+        height=0,
+    )
 
 
 def renderizar_logo_segserra(centralizado=True, tema_escuro=False):

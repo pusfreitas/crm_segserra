@@ -939,6 +939,38 @@ def obter_permissoes_usuario(usuario_id=None, usuario_login=None, perfil=None):
     return base
 
 
+def obter_preferencia_menu_fixo(usuario_id):
+    """Retorna a preferência salva de 'Fixar menu lateral' do usuário (padrão False)."""
+    if usuario_id is None:
+        return False
+    conn = conectar_db()
+    try:
+        row = conn.execute(
+            "SELECT menu_fixo FROM usuarios WHERE id = ?",
+            (int(usuario_id),),
+        ).fetchone()
+        return bool(int(row[0] or 0)) if row else False
+    except Exception:
+        return False
+    finally:
+        conn.close()
+
+
+def salvar_preferencia_menu_fixo(usuario_id, ativo):
+    """Salva a última escolha do usuário para 'Fixar menu lateral' no banco."""
+    if usuario_id is None:
+        return
+    conn = conectar_db()
+    try:
+        conn.execute(
+            "UPDATE usuarios SET menu_fixo = ? WHERE id = ?",
+            (1 if ativo else 0, int(usuario_id)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def inicializar_db():
     conn = conectar_db()
     cursor = conn.cursor()
@@ -953,7 +985,8 @@ def inicializar_db():
             perfil TEXT DEFAULT 'Comercial / Atendimento',
             ativo INTEGER DEFAULT 1,
             precisa_trocar_senha INTEGER DEFAULT 0,
-            permissoes_custom_json TEXT DEFAULT ''
+            permissoes_custom_json TEXT DEFAULT '',
+            menu_fixo INTEGER DEFAULT 0
         )
     """)
 
@@ -962,6 +995,8 @@ def inicializar_db():
         cursor.execute("ALTER TABLE usuarios ADD COLUMN precisa_trocar_senha INTEGER DEFAULT 0")
     if "permissoes_custom_json" not in colunas_usuarios:
         cursor.execute("ALTER TABLE usuarios ADD COLUMN permissoes_custom_json TEXT DEFAULT ''")
+    if "menu_fixo" not in colunas_usuarios:
+        cursor.execute("ALTER TABLE usuarios ADD COLUMN menu_fixo INTEGER DEFAULT 0")
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS login_tentativas (
