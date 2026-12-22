@@ -283,7 +283,8 @@ def aplicar_identidade_visual(menu_fixo=False):
         <style>
         @import url('https://fonts.googleapis.com/css2?family=Bree+Serif&family=Inter:wght@400;500;600;700&display=swap');
 
-        iframe[height="0"] {{
+        iframe[height="0"],
+        iframe[height="1"] {{
             display: none !important;
         }}
 
@@ -424,11 +425,9 @@ def _carregar_logo_recortada_b64():
 
 def controlar_auto_ocultar_menu_lateral(menu_fixo=False, sync_seq=0):
     """Recolhe automaticamente o menu lateral quando 'Fixar menu lateral' estiver desabilitado."""
-    import streamlit.components.v1 as components
-
     fixo_js = "true" if menu_fixo else "false"
     seq_int = int(sync_seq or 0)
-    components.html(
+    st.iframe(
         f"""
         <script>
         (function() {{
@@ -503,7 +502,7 @@ def controlar_auto_ocultar_menu_lateral(menu_fixo=False, sync_seq=0):
         }})();
         </script>
         """,
-        height=0,
+        height=1,
     )
 
 

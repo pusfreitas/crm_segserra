@@ -975,12 +975,100 @@ def _limpar_estado_formulario_proposta(prefixo, chave_itens):
         del st.session_state[k]
 
 
-def _atualizar_valor_servico_item(srv_key, vu_key, precos_servicos, desc_key=None):
+def _atualizar_valor_servico_item(srv_key, vu_key, precos_servicos):
     srv_escolhido = st.session_state.get(srv_key)
-    if desc_key is not None and srv_escolhido:
-        st.session_state[desc_key] = str(srv_escolhido)
     if srv_escolhido in precos_servicos:
         st.session_state[vu_key] = float(precos_servicos[srv_escolhido])
+
+
+def _injetar_atalho_grade_proposta(prefixo, focar_uid=None, last_uid=None):
+    """Atalho Excel: seta para baixo (↓) na última linha adiciona nova linha e foca a busca do serviço."""
+    pref_js = json.dumps(str(prefixo))
+    focar_js = json.dumps(str(focar_uid or ""))
+    last_js = json.dumps(str(last_uid or ""))
+    st.iframe(
+        f"""
+        <script>
+        (function() {{
+            try {{
+                var pWin = window.parent;
+                var doc = pWin.document;
+                var pref = {pref_js};
+                var focarUid = {focar_js};
+                var lastUid = {last_js};
+
+                if (!pWin.__segserraPropGridCfg) {{
+                    pWin.__segserraPropGridCfg = {{}};
+                }}
+                pWin.__segserraPropGridCfg[pref] = {{ lastUid: lastUid }};
+
+                function focarCampoServico(uidAlvo) {{
+                    if (!uidAlvo) return false;
+                    var wrap = doc.querySelector('.st-key-' + pref + '_srv_' + uidAlvo);
+                    if (!wrap) return false;
+                    var inp = wrap.querySelector('input');
+                    if (inp) {{
+                        inp.focus();
+                        inp.click();
+                        return true;
+                    }}
+                    return false;
+                }}
+
+                if (focarUid) {{
+                    if (!focarCampoServico(focarUid)) {{
+                        setTimeout(function() {{ focarCampoServico(focarUid); }}, 60);
+                        setTimeout(function() {{ focarCampoServico(focarUid); }}, 180);
+                        setTimeout(function() {{ focarCampoServico(focarUid); }}, 320);
+                    }}
+                }}
+
+                if (!pWin.__segserraPropGridKeyListener) {{
+                    pWin.__segserraPropGridKeyListener = true;
+                    doc.addEventListener('keydown', function(ev) {{
+                        if (ev.key !== 'ArrowDown') return;
+                        var t = ev.target;
+                        if (!t || !t.closest) return;
+                        var grid = t.closest('[class*="st-key-"][class*="_grid_itens"]');
+                        if (!grid) return;
+
+                        // Não intercepta se o menu dropdown do selectbox estiver aberto
+                        if (
+                            t.getAttribute('aria-expanded') === 'true' ||
+                            doc.querySelector('[data-baseweb="popover"] [role="listbox"]')
+                        ) {{
+                            return;
+                        }}
+
+                        var clsMatch = grid.className.match(/st-key-([^\\s]+)_grid_itens/);
+                        if (!clsMatch) return;
+                        var prefAtivo = clsMatch[1];
+                        var cfg = (pWin.__segserraPropGridCfg || {{}})[prefAtivo];
+                        if (!cfg || !cfg.lastUid) return;
+
+                        var luid = cfg.lastUid;
+                        var naUltimaLinha = Boolean(
+                            t.closest('.st-key-' + prefAtivo + '_srv_' + luid) ||
+                            t.closest('.st-key-' + prefAtivo + '_qtd_' + luid) ||
+                            t.closest('.st-key-' + prefAtivo + '_vu_' + luid) ||
+                            t.closest('.st-key-' + prefAtivo + '_sub_' + luid)
+                        );
+                        if (!naUltimaLinha) return;
+
+                        var btnAdd = doc.querySelector('.st-key-' + prefAtivo + '_btn_add_item button');
+                        if (btnAdd) {{
+                            ev.preventDefault();
+                            ev.stopPropagation();
+                            btnAdd.click();
+                        }}
+                    }}, true);
+                }}
+            }} catch (e) {{}}
+        }})();
+        </script>
+        """,
+        height=1,
+    )
 
 
 def _persistir_condicoes_pagamento_padrao(widget_key):
@@ -1332,9 +1420,8 @@ def _renderizar_formulario_proposta(
                     )
                 ]
         else:
-            srv_padrao = servicos_opcoes[0] if servicos_opcoes else "Outros"
             st.session_state[chave_itens] = [
-                _novo_item_proposta(srv_padrao, 1.0, float(precos_servicos.get(srv_padrao, 0.0)))
+                _novo_item_proposta("", 1.0, 0.0)
             ]
 
     itens_lista = st.session_state[chave_itens]
@@ -1343,51 +1430,46 @@ def _renderizar_formulario_proposta(
     itens_calculados = []
 
     st.caption(
-        "Selecione um serviço do catálogo e, se desejar, edite a **Descrição do Serviço** livremente "
-        "(a alteração vale apenas para esta proposta e não modifica o Catálogo de Serviços)."
+        "Pesquise um serviço do catálogo ou digite uma descrição personalizada apenas para esta proposta. "
+        "Clique em **⬇️ Nova linha** (ou pressione a tecla **↓** na última linha) para adicionar e já pesquisar o próximo item."
     )
 
-    for idx, item in enumerate(itens_lista):
-        if "uid" not in item:
-            item["uid"] = uuid.uuid4().hex[:8]
-        uid = item["uid"]
+    with st.container(key=f"{prefixo}_grid_itens", gap="xxsmall"):
+        for idx, item in enumerate(itens_lista):
+            if "uid" not in item:
+                item["uid"] = uuid.uuid4().hex[:8]
+            uid = item["uid"]
 
-        opcoes_item = list(servicos_opcoes)
-        cat_orig = item.get("servico_catalogo") or item.get("servico")
-        if cat_orig and cat_orig not in opcoes_item:
-            opcoes_item.insert(0, cat_orig)
+            opcoes_item = list(servicos_opcoes)
+            srv_salvo = str(item.get("servico") or "").strip()
+            if srv_salvo and srv_salvo not in opcoes_item:
+                opcoes_item.insert(0, srv_salvo)
 
-        srv_key = f"{prefixo}_srv_{uid}"
-        desc_key = f"{prefixo}_desc_{uid}"
-        qtd_key = f"{prefixo}_qtd_{uid}"
-        vu_key = f"{prefixo}_vu_{uid}"
-        sub_key = f"{prefixo}_sub_{uid}"
+            srv_key = f"{prefixo}_srv_{uid}"
+            qtd_key = f"{prefixo}_qtd_{uid}"
+            vu_key = f"{prefixo}_vu_{uid}"
+            sub_key = f"{prefixo}_sub_{uid}"
 
-        srv_default = cat_orig if cat_orig in opcoes_item else (opcoes_item[0] if opcoes_item else "Outros")
-        st.session_state.setdefault(srv_key, srv_default)
-        if st.session_state[srv_key] not in opcoes_item:
-            opcoes_item.insert(0, st.session_state[srv_key])
-        st.session_state.setdefault(desc_key, str(item.get("servico") or srv_default))
-        st.session_state.setdefault(qtd_key, max(0.5, float(item.get("quantidade") or 1.0)))
-        st.session_state.setdefault(vu_key, max(0.0, float(item.get("valor_unitario") or 0.0)))
+            st.session_state.setdefault(srv_key, srv_salvo if srv_salvo else None)
+            val_sessao_srv = st.session_state.get(srv_key)
+            if val_sessao_srv and val_sessao_srv not in opcoes_item:
+                opcoes_item.insert(0, val_sessao_srv)
+            st.session_state.setdefault(qtd_key, max(0.5, float(item.get("quantidade") or 1.0)))
+            st.session_state.setdefault(vu_key, max(0.0, float(item.get("valor_unitario") or 0.0)))
 
-        with st.container(border=True):
-            s_cat = st.selectbox(
-                f"Serviço do Catálogo #{idx + 1}",
-                opcoes_item,
-                key=srv_key,
-                on_change=_atualizar_valor_servico_item,
-                args=(srv_key, vu_key, precos_servicos, desc_key),
-                disabled=not pode_editar,
-            )
-
-            ic1, ic2, ic3, ic4, ic5 = st.columns([4.2, 0.65, 0.85, 0.85, 0.35], vertical_alignment="bottom")
+            vis_lbl = "visible" if idx == 0 else "collapsed"
+            ic1, ic2, ic3, ic4, ic5 = st.columns([4.3, 0.62, 0.82, 0.82, 0.34], vertical_alignment="bottom")
             with ic1:
-                s_desc = st.text_input(
-                    f"Descrição do Serviço #{idx + 1}",
-                    max_chars=300,
-                    key=desc_key,
-                    placeholder="Personalize a descrição do serviço para esta proposta...",
+                s_nome = st.selectbox(
+                    "Descrição do Serviço",
+                    opcoes_item,
+                    index=None,
+                    placeholder="Pesquise no catálogo ou digite uma descrição para esta proposta...",
+                    accept_new_options=True,
+                    key=srv_key,
+                    on_change=_atualizar_valor_servico_item,
+                    args=(srv_key, vu_key, precos_servicos),
+                    label_visibility=vis_lbl,
                     disabled=not pode_editar,
                 )
             with ic2:
@@ -1396,6 +1478,7 @@ def _renderizar_formulario_proposta(
                     min_value=0.5,
                     step=1.0,
                     key=qtd_key,
+                    label_visibility=vis_lbl,
                     disabled=not pode_editar,
                 )
             with ic3:
@@ -1405,50 +1488,61 @@ def _renderizar_formulario_proposta(
                     step=50.0,
                     format="%.2f",
                     key=vu_key,
+                    label_visibility=vis_lbl,
                     disabled=not pode_editar,
                 )
 
-            sub_val = float(qtd_val) * float(v_unit_val)
+            sub_val = float(qtd_val) * float(v_unit_val) if s_nome else 0.0
             total_valor += sub_val
             st.session_state[sub_key] = formatar_moeda(sub_val)
 
             with ic4:
-                st.text_input("Subtotal", disabled=True, key=sub_key)
+                st.text_input("Subtotal", disabled=True, key=sub_key, label_visibility=vis_lbl)
             with ic5:
                 if pode_editar and len(itens_lista) > 1 and st.button("✖", key=f"{prefixo}_rem_{uid}", width="stretch"):
                     itens_lista.pop(idx)
-                    for k_rem in (srv_key, desc_key, qtd_key, vu_key, sub_key):
+                    for k_rem in (srv_key, qtd_key, vu_key, sub_key):
                         if k_rem in st.session_state:
                             del st.session_state[k_rem]
                     st.rerun()
 
-        s_nome_final = (s_desc or "").strip() or s_cat
-        itens_lista[idx] = {
-            "uid": uid,
-            "servico": s_nome_final,
-            "servico_catalogo": s_cat,
-            "quantidade": float(qtd_val),
-            "valor_unitario": float(v_unit_val),
-        }
-        itens_calculados.append(
-            {
-                "servico": s_nome_final,
-                "servico_catalogo": s_cat,
+            s_nome_limpo = str(s_nome or "").strip()
+            itens_lista[idx] = {
+                "uid": uid,
+                "servico": s_nome_limpo,
                 "quantidade": float(qtd_val),
                 "valor_unitario": float(v_unit_val),
-                "subtotal": sub_val,
             }
-        )
-        linhas_desc.append(
-            f"- {s_nome_final} | Qtd: {qtd_val:g} | Unit.: {formatar_moeda(v_unit_val)} | Total: {formatar_moeda(sub_val)}"
-        )
+            if s_nome_limpo:
+                itens_calculados.append(
+                    {
+                        "servico": s_nome_limpo,
+                        "quantidade": float(qtd_val),
+                        "valor_unitario": float(v_unit_val),
+                        "subtotal": sub_val,
+                    }
+                )
+                linhas_desc.append(
+                    f"- {s_nome_limpo} | Qtd: {qtd_val:g} | Unit.: {formatar_moeda(v_unit_val)} | Total: {formatar_moeda(sub_val)}"
+                )
 
-    if pode_editar and st.button("➕ Adicionar Item à Proposta", key=f"{prefixo}_btn_add_item"):
-        srv_novo = servicos_opcoes[0] if servicos_opcoes else "Outros"
-        itens_lista.append(
-            _novo_item_proposta(srv_novo, 1.0, float(precos_servicos.get(srv_novo, 0.0)))
-        )
-        st.rerun()
+    if pode_editar:
+        c_add_row, _ = st.columns([1.2, 4.8])
+        with c_add_row:
+            if st.button(
+                "⬇️ Nova linha",
+                key=f"{prefixo}_btn_add_item",
+                width="stretch",
+                help="Adiciona uma nova linha de serviço e foca a busca (atalho: seta ↓ na última linha)",
+            ):
+                novo_it = _novo_item_proposta("", 1.0, 0.0)
+                itens_lista.append(novo_it)
+                st.session_state[f"{prefixo}_focar_uid"] = novo_it["uid"]
+                st.rerun()
+
+        focar_uid_pendente = st.session_state.pop(f"{prefixo}_focar_uid", None)
+        last_uid_atual = itens_lista[-1]["uid"] if itens_lista else None
+        _injetar_atalho_grade_proposta(prefixo, focar_uid=focar_uid_pendente, last_uid=last_uid_atual)
 
     st.info(f"**Investimento Total Calculado:** {formatar_moeda(total_valor)}")
 
@@ -1575,100 +1669,103 @@ def _renderizar_formulario_proposta(
     if col_save is not None and pode_editar:
         with col_save:
             if st.button("💾 Salvar Proposta", type="primary", width="stretch", key=f"{prefixo}_btn_salvar"):
-                conn_s = conectar_db()
-                cur_s = conn_s.cursor()
-                if eh_edicao:
-                    cur_s.execute(
-                        """
-                        UPDATE propostas
-                        SET cliente_id = ?, data_emissao = ?, solicitante = ?, contatos = ?,
-                            servicos = ?, itens_json = ?, valor_investimento = ?,
-                            condicoes_pagamento = ?, observacoes_art = ?,
-                            status_proposta = ?, texto_proposta = ?
-                        WHERE id = ?
-                        """,
-                        (
-                            int(cli_info["id"]) if cli_info.get("id") is not None else prop_atual.get("cliente_id"),
-                            dt_em_str,
-                            solicitante_val.strip(),
-                            contatos_val.strip(),
-                            servicos_texto,
-                            json.dumps(itens_calculados, ensure_ascii=False),
-                            float(total_valor),
-                            cond_pag_val.strip(),
-                            obs_art_val.strip(),
-                            status_prop,
-                            texto_proposta,
-                            pid_sel,
-                        ),
-                    )
-                    prop_id_salvo = pid_sel
-                    msg_ok = f"✅ Proposta #{prop_id_salvo} atualizada com sucesso!"
+                if not itens_calculados:
+                    st.error("Selecione ou digite pelo menos um serviço antes de salvar a proposta.")
                 else:
-                    token_novo = secrets.token_urlsafe(32)
-                    cur_s.execute(
-                        """
-                        INSERT INTO propostas (
-                            cliente_id, data_emissao, solicitante, contatos,
-                            servicos, itens_json, valor_investimento,
-                            condicoes_pagamento, observacoes_art,
-                            responsavel_emissao, status_proposta, token_aceite, texto_proposta
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            int(cli_info["id"]),
-                            dt_em_str,
-                            solicitante_val.strip(),
-                            contatos_val.strip(),
-                            servicos_texto,
-                            json.dumps(itens_calculados, ensure_ascii=False),
-                            float(total_valor),
-                            cond_pag_val.strip(),
-                            obs_art_val.strip(),
-                            resp_emissao,
-                            status_prop,
-                            token_novo,
-                            texto_proposta,
-                        ),
+                    conn_s = conectar_db()
+                    cur_s = conn_s.cursor()
+                    if eh_edicao:
+                        cur_s.execute(
+                            """
+                            UPDATE propostas
+                            SET cliente_id = ?, data_emissao = ?, solicitante = ?, contatos = ?,
+                                servicos = ?, itens_json = ?, valor_investimento = ?,
+                                condicoes_pagamento = ?, observacoes_art = ?,
+                                status_proposta = ?, texto_proposta = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                int(cli_info["id"]) if cli_info.get("id") is not None else prop_atual.get("cliente_id"),
+                                dt_em_str,
+                                solicitante_val.strip(),
+                                contatos_val.strip(),
+                                servicos_texto,
+                                json.dumps(itens_calculados, ensure_ascii=False),
+                                float(total_valor),
+                                cond_pag_val.strip(),
+                                obs_art_val.strip(),
+                                status_prop,
+                                texto_proposta,
+                                pid_sel,
+                            ),
+                        )
+                        prop_id_salvo = pid_sel
+                        msg_ok = f"✅ Proposta #{prop_id_salvo} atualizada com sucesso!"
+                    else:
+                        token_novo = secrets.token_urlsafe(32)
+                        cur_s.execute(
+                            """
+                            INSERT INTO propostas (
+                                cliente_id, data_emissao, solicitante, contatos,
+                                servicos, itens_json, valor_investimento,
+                                condicoes_pagamento, observacoes_art,
+                                responsavel_emissao, status_proposta, token_aceite, texto_proposta
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                int(cli_info["id"]),
+                                dt_em_str,
+                                solicitante_val.strip(),
+                                contatos_val.strip(),
+                                servicos_texto,
+                                json.dumps(itens_calculados, ensure_ascii=False),
+                                float(total_valor),
+                                cond_pag_val.strip(),
+                                obs_art_val.strip(),
+                                resp_emissao,
+                                status_prop,
+                                token_novo,
+                                texto_proposta,
+                            ),
+                        )
+                        prop_id_salvo = int(cur_s.lastrowid)
+                        msg_ok = f"✅ Proposta #{prop_id_salvo} salva com sucesso!"
+                    conn_s.commit()
+                    conn_s.close()
+
+                    cond_limpa = cond_pag_val.strip()
+                    if cond_limpa and (
+                        not eh_edicao or cond_limpa != str(prop_atual.get("condicoes_pagamento") or "").strip()
+                    ):
+                        salvar_configuracao(CHAVE_CONFIG_CONDICOES_PAGAMENTO, cond_limpa)
+
+                    pdf_salvo_bytes = gerar_pdf_proposta_bytes(
+                        numero_proposta=prop_id_salvo,
+                        data_emissao_str=dt_em_str,
+                        razao_social=razao_val,
+                        cnpj_fmt=cnpj_fmt_val,
+                        solicitante=solicitante_val.strip(),
+                        contatos=contatos_val.strip(),
+                        itens_lista=itens_calculados,
+                        servicos_texto=servicos_texto,
+                        valor_total=total_valor,
+                        condicoes_pagamento=cond_pag_val.strip(),
+                        observacoes_art=obs_art_val.strip(),
+                        responsavel_emissao=resp_emissao,
+                        status_proposta=status_prop,
                     )
-                    prop_id_salvo = int(cur_s.lastrowid)
-                    msg_ok = f"✅ Proposta #{prop_id_salvo} salva com sucesso!"
-                conn_s.commit()
-                conn_s.close()
 
-                cond_limpa = cond_pag_val.strip()
-                if cond_limpa and (
-                    not eh_edicao or cond_limpa != str(prop_atual.get("condicoes_pagamento") or "").strip()
-                ):
-                    salvar_configuracao(CHAVE_CONFIG_CONDICOES_PAGAMENTO, cond_limpa)
-
-                pdf_salvo_bytes = gerar_pdf_proposta_bytes(
-                    numero_proposta=prop_id_salvo,
-                    data_emissao_str=dt_em_str,
-                    razao_social=razao_val,
-                    cnpj_fmt=cnpj_fmt_val,
-                    solicitante=solicitante_val.strip(),
-                    contatos=contatos_val.strip(),
-                    itens_lista=itens_calculados,
-                    servicos_texto=servicos_texto,
-                    valor_total=total_valor,
-                    condicoes_pagamento=cond_pag_val.strip(),
-                    observacoes_art=obs_art_val.strip(),
-                    responsavel_emissao=resp_emissao,
-                    status_proposta=status_prop,
-                )
-
-                _limpar_estado_formulario_proposta(prefixo, chave_itens)
-                st.session_state["prop_modo"] = "lista"
-                st.session_state["prop_editar_id_ativo"] = None
-                st.session_state["proposta_pos_salvar_pdf"] = {
-                    "id": prop_id_salvo,
-                    "razao_social": razao_val,
-                    "file_name": f"proposta_{prop_id_salvo}_{limpar_numeros(cnpj_fmt_val) or 'cliente'}.pdf",
-                    "pdf_bytes": pdf_salvo_bytes,
-                    "msg": msg_ok,
-                }
-                st.rerun()
+                    _limpar_estado_formulario_proposta(prefixo, chave_itens)
+                    st.session_state["prop_modo"] = "lista"
+                    st.session_state["prop_editar_id_ativo"] = None
+                    st.session_state["proposta_pos_salvar_pdf"] = {
+                        "id": prop_id_salvo,
+                        "razao_social": razao_val,
+                        "file_name": f"proposta_{prop_id_salvo}_{limpar_numeros(cnpj_fmt_val) or 'cliente'}.pdf",
+                        "pdf_bytes": pdf_salvo_bytes,
+                        "msg": msg_ok,
+                    }
+                    st.rerun()
 
     if col_pdf is not None and eh_edicao:
         with col_pdf:
