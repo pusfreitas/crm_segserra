@@ -33,7 +33,7 @@ CHAVE_CONFIG_CONDICOES_PAGAMENTO = "proposta_condicoes_pagamento_padrao"
 
 EMPRESA_NOME_RODAPE = "SEGSERRA GESTAO EM SAUDE MEDICINA E SEGURANCA DO TRABALHO LTDA"
 EMPRESA_ENDERECO_RODAPE = "Rua Cavalheiro Horácio Mônaco, 200 - 2° andar – Centro - Bento Gonçalves – RS"
-EMPRESA_TELEFONE_RODAPE = "(54) 99670-7491"
+EMPRESA_TELEFONE_RODAPE = "(54) 99690-7491"
 EMPRESA_SITE_RODAPE = "www.segserra.com.br"
 EMPRESA_EMAIL_RODAPE = "comercial@segserra.com.br"
 

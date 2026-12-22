@@ -162,6 +162,95 @@ def _resolver_grupos_checklist(chk_atual, modelo_atual, respostas_salvas):
     return grupos
 
 
+def _cb_adicionar_pergunta_grupo(guid):
+    grupos = st.session_state.get("chk_modelo_rascunho") or []
+    g_idx = next((i for i, g in enumerate(grupos) if g.get("uid") == guid), None)
+    if g_idx is None:
+        return
+    pergs = grupos[g_idx]["perguntas"]
+    prox_cod = _sugerir_proximo_codigo(pergs, g_idx)
+    pergs.append(
+        {
+            "uid": uuid.uuid4().hex[:8],
+            "codigo": prox_cod,
+            "texto": "",
+            "medida_padrao": "",
+        }
+    )
+
+
+def _cb_remover_pergunta_grupo(guid, puid):
+    grupos = st.session_state.get("chk_modelo_rascunho") or []
+    g_idx = next((i for i, g in enumerate(grupos) if g.get("uid") == guid), None)
+    if g_idx is None:
+        return
+    pergs = grupos[g_idx]["perguntas"]
+    grupos[g_idx]["perguntas"] = [p for p in pergs if p.get("uid") != puid]
+    st.toast("Pergunta removida. Clique em Salvar Modelo para confirmar.")
+
+
+@st.fragment
+def _renderizar_perguntas_grupo_fragment(prefixo, guid):
+    """Renderiza e edita perguntas de um grupo sem recarregar a página inteira."""
+    grupos = st.session_state.get("chk_modelo_rascunho") or []
+    g_idx = next((i for i, g in enumerate(grupos) if g.get("uid") == guid), None)
+    if g_idx is None:
+        return
+    grp = grupos[g_idx]
+    pergs = grp["perguntas"]
+
+    st.caption(f"**Perguntas e Medidas Padrão deste grupo** ({len(pergs)} item(ns))")
+
+    for p_idx, perg in enumerate(pergs):
+        puid = perg["uid"]
+        cod_key = f"{prefixo}_pcod_{puid}"
+        txt_key = f"{prefixo}_ptxt_{puid}"
+        med_key = f"{prefixo}_pmed_{puid}"
+        st.session_state.setdefault(cod_key, perg["codigo"])
+        st.session_state.setdefault(txt_key, perg["texto"])
+        st.session_state.setdefault(med_key, str(perg.get("medida_padrao") or ""))
+
+        cp1, cp2, cp3 = st.columns([0.9, 4.2, 0.5], vertical_alignment="bottom")
+        with cp1:
+            perg["codigo"] = st.text_input(
+                "Item",
+                key=cod_key,
+                label_visibility="visible" if p_idx == 0 else "collapsed",
+            )
+        with cp2:
+            perg["texto"] = st.text_input(
+                "Pergunta / Verificação",
+                key=txt_key,
+                placeholder="Digite a pergunta de verificação...",
+                label_visibility="visible" if p_idx == 0 else "collapsed",
+            )
+        with cp3:
+            st.button(
+                "✖",
+                key=f"{prefixo}_delp_{puid}",
+                help="Remover pergunta",
+                width="stretch",
+                on_click=_cb_remover_pergunta_grupo,
+                args=(guid, puid),
+            )
+
+        cm_esp, cm_med = st.columns([0.9, 4.7])
+        with cm_med:
+            perg["medida_padrao"] = st.text_input(
+                f"Medida padrão se 'Não' ({perg['codigo']})",
+                key=med_key,
+                placeholder="Medida padrão para o relatório quando respondido 'Não' (opcional)...",
+                label_visibility="collapsed",
+            )
+
+    st.button(
+        "➕ Adicionar Pergunta",
+        key=f"{prefixo}_addp_{guid}",
+        on_click=_cb_adicionar_pergunta_grupo,
+        args=(guid,),
+    )
+
+
 def _renderizar_editor_modelo_checklist():
     prefixo = "chk_mod"
     col_voltar, col_titulo, col_rest = st.columns([1.2, 2.8, 1.3], vertical_alignment="center")
@@ -244,8 +333,9 @@ def _renderizar_editor_modelo_checklist():
 
         status_ico = "🟢" if st.session_state[atv_key] else "⚪"
         titulo_exp = st.session_state[tit_key] or f"Grupo #{g_idx + 1}"
+        # Rótulo sem contador de perguntas + fragment interno evita recolher/recarregar ao adicionar perguntas
         with st.expander(
-            f"{status_ico} {titulo_exp} ({len(grp['perguntas'])} pergunta(s))",
+            f"{status_ico} {titulo_exp}",
             expanded=False,
         ):
             cg1, cg2, cg3, cg4, cg5 = st.columns([3.0, 0.9, 0.45, 0.45, 0.9], vertical_alignment="bottom")
@@ -263,46 +353,7 @@ def _renderizar_editor_modelo_checklist():
                 if st.button("🗑️ Grupo", key=f"{prefixo}_delg_{guid}", disabled=len(grupos) <= 1, width="stretch"):
                     acao_pendente = ("excluir_grupo", g_idx)
 
-            st.markdown("**Perguntas e Medidas Padrão deste grupo**")
-            pergs = grp["perguntas"]
-            for p_idx, perg in enumerate(pergs):
-                puid = perg["uid"]
-                cod_key = f"{prefixo}_pcod_{puid}"
-                txt_key = f"{prefixo}_ptxt_{puid}"
-                med_key = f"{prefixo}_pmed_{puid}"
-                st.session_state.setdefault(cod_key, perg["codigo"])
-                st.session_state.setdefault(txt_key, perg["texto"])
-                st.session_state.setdefault(med_key, str(perg.get("medida_padrao") or ""))
-
-                cp1, cp2, cp3 = st.columns([0.9, 4.2, 0.5], vertical_alignment="bottom")
-                with cp1:
-                    perg["codigo"] = st.text_input(
-                        "Item",
-                        key=cod_key,
-                        label_visibility="visible" if p_idx == 0 else "collapsed",
-                    )
-                with cp2:
-                    perg["texto"] = st.text_input(
-                        "Pergunta / Verificação",
-                        key=txt_key,
-                        placeholder="Digite a pergunta de verificação...",
-                        label_visibility="visible" if p_idx == 0 else "collapsed",
-                    )
-                with cp3:
-                    if st.button("✖", key=f"{prefixo}_delp_{puid}", help="Remover pergunta", width="stretch"):
-                        acao_pendente = ("excluir_pergunta", g_idx, p_idx)
-
-                cm_esp, cm_med = st.columns([0.9, 4.7])
-                with cm_med:
-                    perg["medida_padrao"] = st.text_input(
-                        f"Medida padrão se 'Não' ({perg['codigo']})",
-                        key=med_key,
-                        placeholder="Medida padrão para o relatório quando respondido 'Não' (opcional)...",
-                        label_visibility="collapsed",
-                    )
-
-            if st.button("➕ Adicionar Pergunta", key=f"{prefixo}_addp_{guid}"):
-                acao_pendente = ("adicionar_pergunta", g_idx)
+            _renderizar_perguntas_grupo_fragment(prefixo, guid)
 
     if acao_pendente is not None:
         tipo_ac = acao_pendente[0]
@@ -315,24 +366,21 @@ def _renderizar_editor_modelo_checklist():
         elif tipo_ac == "excluir_grupo":
             removido = grupos.pop(acao_pendente[1])
             st.toast(f"Grupo '{removido.get('titulo', '')}' removido. Clique em Salvar Modelo para confirmar.")
-        elif tipo_ac == "excluir_pergunta":
-            grupos[acao_pendente[1]]["perguntas"].pop(acao_pendente[2])
-            st.toast("Pergunta removida. Clique em Salvar Modelo para confirmar.")
-        elif tipo_ac == "adicionar_pergunta":
-            g_i = acao_pendente[1]
-            prox_cod = _sugerir_proximo_codigo(grupos[g_i]["perguntas"], g_i)
-            grupos[g_i]["perguntas"].append(
-                {
-                    "uid": uuid.uuid4().hex[:8],
-                    "codigo": prox_cod,
-                    "texto": "",
-                    "medida_padrao": "",
-                }
-            )
         st.rerun()
 
     st.divider()
     if st.button("💾 Salvar Modelo do Questionário", type="primary", width="stretch", key=f"{prefixo}_btn_salvar_modelo"):
+        # Garante sincronia dos campos editados nos fragments antes de salvar
+        for g_sync in grupos:
+            for p_sync in g_sync.get("perguntas") or []:
+                puid_s = p_sync.get("uid")
+                if puid_s:
+                    if f"{prefixo}_pcod_{puid_s}" in st.session_state:
+                        p_sync["codigo"] = st.session_state[f"{prefixo}_pcod_{puid_s}"]
+                    if f"{prefixo}_ptxt_{puid_s}" in st.session_state:
+                        p_sync["texto"] = st.session_state[f"{prefixo}_ptxt_{puid_s}"]
+                    if f"{prefixo}_pmed_{puid_s}" in st.session_state:
+                        p_sync["medida_padrao"] = st.session_state[f"{prefixo}_pmed_{puid_s}"]
         grupos_limpos = _limpar_uids_para_salvar(grupos)
         qtd_pergs_validas = sum(len(g["perguntas"]) for g in grupos_limpos)
         if not grupos_limpos or qtd_pergs_validas == 0:

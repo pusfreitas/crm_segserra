@@ -15,7 +15,7 @@ from database import obter_medida_padrao_por_codigo, obter_modelo_checklist
 
 RELATORIO_EMPRESA_NOME = "SEGSERRA GESTAO EM SAUDE MEDICINA E SEGURANCA DO TRABALHO LTDA"
 RELATORIO_EMPRESA_ENDERECO = "Rua Cavalheiro Horácio Mônaco, 200 - 2° andar - Centro - Bento Gonçalves - RS"
-RELATORIO_EMPRESA_TELEFONE = "Fone: (54) 99670-7491"
+RELATORIO_EMPRESA_TELEFONE = "Fone: (54) 99907-3716"
 RELATORIO_EMPRESA_EMAIL = "seguranca@segserra.com.br"
 
 STATUS_MEDIDA_OPCOES = ["Pendente", "Em andamento", "Concluído"]
