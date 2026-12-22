@@ -59,12 +59,12 @@ def gerar_planilha_modelo_servicos_bytes(servicos_atuais=None):
     ws = wb.active
     ws.title = "Serviços"
 
-    cabecalhos = ["Descrição", "Valor", "Situação", "Complemento"]
+    cabecalhos = ["Descrição", "Valor", "Situação", "Complemento", "Categoria"]
     ws.append(cabecalhos)
 
     fill_hdr = PatternFill(start_color="0F2F34", end_color="0F2F34", fill_type="solid")
     font_hdr = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-    for col_idx in range(1, 5):
+    for col_idx in range(1, 6):
         cell = ws.cell(row=1, column=col_idx)
         cell.fill = fill_hdr
         cell.font = font_hdr
@@ -74,14 +74,115 @@ def gerar_planilha_modelo_servicos_bytes(servicos_atuais=None):
     ws.column_dimensions["A"].width = 44
     ws.column_dimensions["B"].width = 16
     ws.column_dimensions["C"].width = 14
-    ws.column_dimensions["D"].width = 60
+    ws.column_dimensions["D"].width = 54
+    ws.column_dimensions["E"].width = 28
 
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
 
 
-def ler_planilha_servicos_bytes(conteudo_bytes, nome_arquivo=""):
+def filtrar_servicos_exportacao(servicos_lista, situacao="Todos", categorias_selecionadas=None):
+    """Filtra lista de serviços por Situação ('Todos', 'Ativo', 'Inativo') e Categorias (múltipla seleção)."""
+    saida = []
+    cats_sel = list(categorias_selecionadas or [])
+    usar_todas_cats = (not cats_sel) or ("Todos" in cats_sel)
+    cats_norm = {_normalizar_chave_descricao(c) for c in cats_sel if c not in ("Todos", "Sem categoria")}
+    incluir_sem_cat = "Sem categoria" in cats_sel
+
+    for s in servicos_lista or []:
+        ativo_s = bool(s.get("ativo", True))
+        if situacao == "Ativo" and not ativo_s:
+            continue
+        if situacao == "Inativo" and ativo_s:
+            continue
+
+        if not usar_todas_cats:
+            cat_nome = str(s.get("categoria") or "").strip()
+            if not cat_nome:
+                if not incluir_sem_cat:
+                    continue
+            elif _normalizar_chave_descricao(cat_nome) not in cats_norm:
+                continue
+
+        saida.append(s)
+    return saida
+
+
+def gerar_planilha_exportacao_servicos_bytes(servicos_lista):
+    """Exporta serviços cadastrados em .xlsx seguindo exatamente o formato da planilha modelo."""
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Serviços"
+
+    cabecalhos = ["Descrição", "Valor", "Situação", "Complemento", "Categoria"]
+    ws.append(cabecalhos)
+
+    fill_hdr = PatternFill(start_color="0F2F34", end_color="0F2F34", fill_type="solid")
+    font_hdr = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+    for col_idx in range(1, 6):
+        cell = ws.cell(row=1, column=col_idx)
+        cell.fill = fill_hdr
+        cell.font = font_hdr
+        cell.alignment = Alignment(horizontal="left" if col_idx != 2 else "right", vertical="center")
+    ws.row_dimensions[1].height = 24
+
+    for idx_r, s in enumerate(servicos_lista or [], start=2):
+        ws.cell(row=idx_r, column=1, value=str(s.get("nome") or "")[:140])
+        c_val = ws.cell(row=idx_r, column=2, value=float(s.get("valor_padrao") or 0.0))
+        c_val.number_format = "#,##0.00"
+        ws.cell(row=idx_r, column=3, value="Ativo" if s.get("ativo", True) else "Inativo")
+        ws.cell(row=idx_r, column=4, value=str(s.get("descricao") or "")[:500])
+        ws.cell(row=idx_r, column=5, value=str(s.get("categoria") or "")[:100])
+
+    ws.column_dimensions["A"].width = 44
+    ws.column_dimensions["B"].width = 16
+    ws.column_dimensions["C"].width = 14
+    ws.column_dimensions["D"].width = 54
+    ws.column_dimensions["E"].width = 28
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+def _resolver_categoria_planilha(raw_cat, mapa_id, mapa_desc_norm):
+    """Resolve categoria da planilha por código numérico (ID) ou descrição. Retorna (cat_id, cat_label, nao_encontrada)."""
+    if raw_cat is None or (isinstance(raw_cat, float) and pd.isna(raw_cat)):
+        return None, "", False
+
+    if isinstance(raw_cat, (int, float)) and not isinstance(raw_cat, bool):
+        if float(raw_cat).is_integer():
+            cid_num = int(raw_cat)
+            if cid_num in mapa_id:
+                return cid_num, mapa_id[cid_num], False
+            return None, str(cid_num), True
+
+    s = str(raw_cat).strip()
+    if not s:
+        return None, "", False
+
+    # Tenta como código numérico (ex.: "1", "02", "3.0")
+    s_num = s[:-2] if s.endswith(".0") and s[:-2].isdigit() else s
+    if s_num.isdigit():
+        cid_num = int(s_num)
+        if cid_num in mapa_id:
+            return cid_num, mapa_id[cid_num], False
+
+    # Tenta por descrição (insensível a maiúsculas, acentos e espaços extras)
+    chave_exata = _normalizar_chave_descricao(s)
+    chave_sem_acento = _normalizar_cabecalho(s)
+    if chave_exata in mapa_desc_norm:
+        cid_f, desc_f = mapa_desc_norm[chave_exata]
+        return cid_f, desc_f, False
+    if chave_sem_acento in mapa_desc_norm:
+        cid_f, desc_f = mapa_desc_norm[chave_sem_acento]
+        return cid_f, desc_f, False
+
+    return None, s, True
+
+
+def ler_planilha_servicos_bytes(conteudo_bytes, nome_arquivo="", categorias_lista=None):
     """Lê arquivos .xlsx ou .xls e retorna (registros_validos, duplicados_planilha, erro_msg)."""
     ext = str(nome_arquivo or "").lower().rsplit(".", 1)[-1] if "." in str(nome_arquivo or "") else ""
     engine = "xlrd" if ext == "xls" else "openpyxl"
@@ -96,11 +197,12 @@ def ler_planilha_servicos_bytes(conteudo_bytes, nome_arquivo=""):
     cols_norm = {col: _normalizar_cabecalho(col) for col in df_raw.columns}
     norm_para_col = {v: k for k, v in cols_norm.items()}
 
-    # Suporta tanto o novo padrão (Descrição, Valor, Situação, Complemento) quanto o antigo (Serviço, Valor, Situação, Descrição)
+    # Suporta o padrão atual (Descrição, Valor, Situação, Complemento, Categoria) e o legado (Serviço, Valor, Situação, Descrição)
     col_nome = None
     col_comp = None
     col_valor = None
     col_sit = None
+    col_cat = None
 
     tem_col_servico = any(v in ("servico", "nome", "nome do servico", "servicos") for v in cols_norm.values())
     tem_col_complemento = any(v in ("complemento", "escopo", "observacoes", "detalhes") for v in cols_norm.values())
@@ -110,6 +212,8 @@ def ler_planilha_servicos_bytes(conteudo_bytes, nome_arquivo=""):
             col_valor = col
         elif norm in ("situacao", "status", "ativo"):
             col_sit = col
+        elif norm in ("categoria", "categorias", "codigo categoria", "cod categoria", "id categoria", "categoria servico"):
+            col_cat = col
 
     if tem_col_servico and not tem_col_complemento:
         # Formato legado: Serviço -> nome | Descrição -> complemento
@@ -146,8 +250,17 @@ def ler_planilha_servicos_bytes(conteudo_bytes, nome_arquivo=""):
             [],
             "Colunas obrigatórias ausentes na planilha: "
             + ", ".join(faltando)
-            + ". Baixe a planilha modelo para usar o formato padrão (Descrição, Valor, Situação, Complemento).",
+            + ". Baixe a planilha modelo para usar o formato padrão (Descrição, Valor, Situação, Complemento, Categoria).",
         )
+
+    cats_base = categorias_lista if categorias_lista is not None else obter_categorias_servico()
+    mapa_cat_id = {int(c["id"]): str(c["descricao"] or "") for c in cats_base}
+    mapa_cat_desc = {}
+    for c in cats_base:
+        cid_c = int(c["id"])
+        desc_c = str(c["descricao"] or "")
+        mapa_cat_desc[_normalizar_chave_descricao(desc_c)] = (cid_c, desc_c)
+        mapa_cat_desc[_normalizar_cabecalho(desc_c)] = (cid_c, desc_c)
 
     registros = []
     vistos = set()
@@ -168,12 +281,27 @@ def ler_planilha_servicos_bytes(conteudo_bytes, nome_arquivo=""):
         else:
             comp = ""
 
+        if col_cat is not None:
+            cat_id, cat_lbl, cat_nao_enc = _resolver_categoria_planilha(row[col_cat], mapa_cat_id, mapa_cat_desc)
+        else:
+            cat_id, cat_lbl, cat_nao_enc = None, "", False
+
         chave_norm = _normalizar_chave_descricao(nome)
         if chave_norm in vistos:
             duplicados_planilha.append(f"Linha {idx_linha + 2}: {nome}")
             continue
         vistos.add(chave_norm)
-        registros.append({"nome": nome, "valor_padrao": round(valor, 2), "ativo": ativo, "descricao": comp})
+        registros.append(
+            {
+                "nome": nome,
+                "valor_padrao": round(valor, 2),
+                "ativo": ativo,
+                "descricao": comp,
+                "categoria_id": cat_id,
+                "categoria_label": cat_lbl,
+                "categoria_nao_encontrada": cat_nao_enc,
+            }
+        )
 
     if not registros:
         return None, duplicados_planilha, "Nenhum serviço válido encontrado na planilha (verifique a coluna 'Descrição')."
@@ -262,16 +390,18 @@ def importar_servicos_em_massa(registros, callback_progresso=None):
         if chave in existentes:
             bloqueados.append(item["nome"])
         else:
+            cat_id_ins = item.get("categoria_id")
             cur.execute(
                 """
-                INSERT INTO servicos (nome, descricao, valor_padrao, ativo)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO servicos (nome, descricao, valor_padrao, ativo, categoria_id)
+                VALUES (?, ?, ?, ?, ?)
                 """,
                 (
                     item["nome"][:140],
                     item["descricao"][:500],
                     float(item["valor_padrao"]),
                     1 if item["ativo"] else 0,
+                    int(cat_id_ins) if cat_id_ins is not None else None,
                 ),
             )
             existentes[chave] = int(cur.lastrowid) if cur.lastrowid is not None else -1
@@ -782,7 +912,8 @@ def renderizar_tela_servicos(pode_editar=True, pode_excluir=False):
 
         with st.expander("📊 Importar Serviços via Excel (.xls / .xlsx)", expanded=False):
             st.caption(
-                "Baixe a planilha modelo em branco com as colunas obrigatórias (**Descrição**, **Valor**, **Situação** e **Complemento**). "
+                "Baixe a planilha modelo em branco com as colunas (**Descrição**, **Valor**, **Situação**, **Complemento** e **Categoria**). "
+                "Na coluna **Categoria**, você pode informar o **código (ID)** ou a **descrição** da categoria cadastrada. "
                 "Não é permitida a importação de serviços com a mesma **Descrição** de um serviço já existente no catálogo."
             )
             modelo_bytes = gerar_planilha_modelo_servicos_bytes()
@@ -804,7 +935,9 @@ def renderizar_tela_servicos(pode_editar=True, pode_excluir=False):
             if arq_excel is not None:
                 with st.spinner("🔍 Analisando a planilha de serviços, aguarde..."):
                     registros_imp, dup_planilha, erro_imp = ler_planilha_servicos_bytes(
-                        arq_excel.getvalue(), arq_excel.name
+                        arq_excel.getvalue(),
+                        arq_excel.name,
+                        categorias_lista=categorias_cadastradas,
                     )
 
                 if erro_imp:
@@ -819,6 +952,11 @@ def renderizar_tela_servicos(pode_editar=True, pode_excluir=False):
                     registros_bloqueados = [
                         r for r in registros_imp if _normalizar_chave_descricao(r["nome"]) in chaves_existentes
                     ]
+                    cats_nao_enc = [
+                        f"{r['nome']} ('{r['categoria_label']}')"
+                        for r in registros_novos
+                        if r.get("categoria_nao_encontrada")
+                    ]
 
                     if dup_planilha:
                         st.warning(
@@ -830,6 +968,14 @@ def renderizar_tela_servicos(pode_editar=True, pode_excluir=False):
                     if registros_bloqueados:
                         st.warning(
                             f"⛔ **{len(registros_bloqueados)} serviço(s)** já existem no catálogo com a mesma Descrição e **não serão importados**."
+                        )
+
+                    if cats_nao_enc:
+                        st.warning(
+                            "⚠️ Categoria não localizada no cadastro para: "
+                            + "; ".join(cats_nao_enc[:6])
+                            + ("..." if len(cats_nao_enc) > 6 else "")
+                            + ". Estes itens serão importados como **Sem categoria** (ou cadastre a categoria antes de importar)."
                         )
 
                     st.info(
@@ -845,6 +991,11 @@ def renderizar_tela_servicos(pode_editar=True, pode_excluir=False):
                                 "Valor": formatar_moeda(r["valor_padrao"]),
                                 "Situação": "🟢 Ativo" if r["ativo"] else "⚪ Inativo",
                                 "Complemento": r["descricao"],
+                                "Categoria": (
+                                    f"⚠️ Não encontrada ({r['categoria_label']})"
+                                    if r.get("categoria_nao_encontrada")
+                                    else (r.get("categoria_label") or "—")
+                                ),
                                 "Status Análise": (
                                     "⛔ Já existe (bloqueado)"
                                     if _normalizar_chave_descricao(r["nome"]) in chaves_existentes
@@ -891,6 +1042,50 @@ def renderizar_tela_servicos(pode_editar=True, pode_excluir=False):
                             st.session_state.msg_sucesso_servico = msg_res
                             st.rerun()
 
+    with st.expander("📤 Exportar Serviços para Excel (.xlsx)", expanded=False):
+        st.caption(
+            "Exporte a listagem de serviços no mesmo formato da planilha modelo (**Descrição**, **Valor**, **Situação**, **Complemento**, **Categoria**)."
+        )
+        cexp1, cexp2 = st.columns([1.2, 2.3])
+        with cexp1:
+            exp_situacao = st.radio(
+                "Situação",
+                ["Todos", "Ativo", "Inativo"],
+                index=0,
+                horizontal=True,
+                key="exp_serv_situacao",
+            )
+        with cexp2:
+            opcoes_exp_cats = ["Todos", "Sem categoria"] + [c["descricao"] for c in categorias_cadastradas]
+            exp_categorias = st.multiselect(
+                "Categoria (múltipla seleção)",
+                opcoes_exp_cats,
+                default=["Todos"],
+                key="exp_serv_categorias",
+                help="Deixe 'Todos' selecionado para incluir todas as categorias ou remova 'Todos' e escolha categorias específicas.",
+            )
+
+        servicos_exportar = filtrar_servicos_exportacao(
+            servicos_all_ini,
+            situacao=exp_situacao,
+            categorias_selecionadas=exp_categorias,
+        )
+        st.caption(f"📊 **{len(servicos_exportar)} serviço(s)** encontrado(s) para exportação com os filtros atuais.")
+        if servicos_exportar:
+            export_bytes = gerar_planilha_exportacao_servicos_bytes(servicos_exportar)
+            st.download_button(
+                f"📥 Exportar {len(servicos_exportar)} Serviço(s) para Excel (.xlsx)",
+                data=export_bytes,
+                file_name="servicos_segserra_exportacao.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                type="primary",
+                width="stretch",
+                key="btn_exportar_servicos_excel",
+            )
+        else:
+            st.warning("Nenhum serviço corresponde aos filtros selecionados para exportação.")
+
+    if pode_editar:
         with st.expander("🏷️ Categorias de Serviços", expanded=False):
             _renderizar_gestao_categorias_servico(
                 categorias_lista=categorias_cadastradas,
