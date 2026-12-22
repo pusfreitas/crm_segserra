@@ -20,6 +20,7 @@ PBKDF2_ITERACOES = 600_000
 _TABELAS_PERMITIDAS = {
     "usuarios",
     "permissoes_perfil",
+    "categorias_servico",
     "servicos",
     "clientes",
     "atividades",
@@ -30,6 +31,7 @@ _TABELAS_PERMITIDAS = {
 }
 _TABELAS_COM_ID = {
     "usuarios",
+    "categorias_servico",
     "servicos",
     "clientes",
     "atividades",
@@ -801,27 +803,74 @@ def _popular_servicos_padrao(cursor):
     """, ("servicos_padrao_inicializados", "1"))
 
 
+def obter_categorias_servico():
+    """Retorna todas as categorias de serviços cadastradas ordenadas por descrição."""
+    conn = conectar_db()
+    cursor = conn.cursor()
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS categorias_servico (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            descricao TEXT UNIQUE NOT NULL
+        )
+    """)
+    conn.commit()
+    rows = cursor.execute(
+        "SELECT id, descricao FROM categorias_servico ORDER BY LOWER(descricao) ASC, id ASC"
+    ).fetchall()
+    conn.close()
+    return [
+        {
+            "id": int(r[0]),
+            "descricao": str(r[1] or ""),
+        }
+        for r in rows
+    ]
+
+
 def obter_servicos_cadastrados(apenas_ativos=False):
     conn = conectar_db()
     cursor = conn.cursor()
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS categorias_servico (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            descricao TEXT UNIQUE NOT NULL
+        )
+    """)
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS servicos (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             nome TEXT UNIQUE NOT NULL,
             descricao TEXT DEFAULT '',
             valor_padrao REAL DEFAULT 0.0,
-            ativo INTEGER DEFAULT 1
+            ativo INTEGER DEFAULT 1,
+            categoria_id INTEGER DEFAULT NULL
         )
     """)
+    colunas_serv = obter_colunas_tabela(conn, "servicos")
+    if "categoria_id" not in colunas_serv:
+        cursor.execute("ALTER TABLE servicos ADD COLUMN categoria_id INTEGER DEFAULT NULL")
     conn.commit()
 
     if apenas_ativos:
         rows = cursor.execute(
-            "SELECT id, nome, descricao, valor_padrao, ativo FROM servicos WHERE ativo = 1 ORDER BY id ASC"
+            """
+            SELECT s.id, s.nome, s.descricao, s.valor_padrao, s.ativo,
+                   s.categoria_id, COALESCE(cs.descricao, '')
+            FROM servicos s
+            LEFT JOIN categorias_servico cs ON cs.id = s.categoria_id
+            WHERE s.ativo = 1
+            ORDER BY s.id ASC
+            """
         ).fetchall()
     else:
         rows = cursor.execute(
-            "SELECT id, nome, descricao, valor_padrao, ativo FROM servicos ORDER BY id ASC"
+            """
+            SELECT s.id, s.nome, s.descricao, s.valor_padrao, s.ativo,
+                   s.categoria_id, COALESCE(cs.descricao, '')
+            FROM servicos s
+            LEFT JOIN categorias_servico cs ON cs.id = s.categoria_id
+            ORDER BY s.id ASC
+            """
         ).fetchall()
     conn.close()
     return [
@@ -831,6 +880,8 @@ def obter_servicos_cadastrados(apenas_ativos=False):
             "descricao": r[2] or "",
             "valor_padrao": float(r[3] or 0.0),
             "ativo": bool(r[4]),
+            "categoria_id": int(r[5]) if r[5] is not None else None,
+            "categoria": str(r[6] or ""),
         }
         for r in rows
     ]
@@ -1016,6 +1067,14 @@ def inicializar_db():
     """)
     _popular_permissoes_padrao(cursor)
 
+    # Tabela de Categorias de Serviços
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS categorias_servico (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            descricao TEXT UNIQUE NOT NULL
+        )
+    """)
+
     # Tabela de Serviços (Catálogo cadastrável/editável)
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS servicos (
@@ -1023,9 +1082,14 @@ def inicializar_db():
             nome TEXT UNIQUE NOT NULL,
             descricao TEXT DEFAULT '',
             valor_padrao REAL DEFAULT 0.0,
-            ativo INTEGER DEFAULT 1
+            ativo INTEGER DEFAULT 1,
+            categoria_id INTEGER DEFAULT NULL,
+            FOREIGN KEY (categoria_id) REFERENCES categorias_servico (id) ON DELETE SET NULL
         )
     """)
+    colunas_serv = obter_colunas_tabela(conn, "servicos")
+    if "categoria_id" not in colunas_serv:
+        cursor.execute("ALTER TABLE servicos ADD COLUMN categoria_id INTEGER DEFAULT NULL")
     _popular_servicos_padrao(cursor)
 
     # Garante que exista pelo menos o usuário admin inicial
