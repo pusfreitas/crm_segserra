@@ -945,10 +945,11 @@ def gerar_pdf_proposta_bytes(
 STATUS_PROPOSTA_OPCOES = ["Aguardando Aceite", "Aprovada", "Recusada", "Cancelada"]
 
 
-def _novo_item_proposta(servico, quantidade=1.0, valor_unitario=0.0):
+def _novo_item_proposta(servico, quantidade=1.0, valor_unitario=0.0, servico_catalogo=None):
     return {
         "uid": uuid.uuid4().hex[:8],
         "servico": servico,
+        "servico_catalogo": servico_catalogo if servico_catalogo is not None else servico,
         "quantidade": float(quantidade),
         "valor_unitario": float(valor_unitario),
     }
@@ -974,8 +975,10 @@ def _limpar_estado_formulario_proposta(prefixo, chave_itens):
         del st.session_state[k]
 
 
-def _atualizar_valor_servico_item(srv_key, vu_key, precos_servicos):
+def _atualizar_valor_servico_item(srv_key, vu_key, precos_servicos, desc_key=None):
     srv_escolhido = st.session_state.get(srv_key)
+    if desc_key is not None and srv_escolhido:
+        st.session_state[desc_key] = str(srv_escolhido)
     if srv_escolhido in precos_servicos:
         st.session_state[vu_key] = float(precos_servicos[srv_escolhido])
 
@@ -1214,6 +1217,7 @@ def _renderizar_formulario_proposta(
                     it.get("servico") or (servicos_opcoes[0] if servicos_opcoes else "Outros"),
                     float(it.get("quantidade") or 1.0),
                     float(it.get("valor_unitario") or 0.0),
+                    servico_catalogo=it.get("servico_catalogo") or it.get("servico"),
                 )
                 for it in itens_dup
             ]
@@ -1315,6 +1319,7 @@ def _renderizar_formulario_proposta(
                         it.get("servico") or (servicos_opcoes[0] if servicos_opcoes else "Outros"),
                         float(it.get("quantidade") or 1.0),
                         float(it.get("valor_unitario") or 0.0),
+                        servico_catalogo=it.get("servico_catalogo") or it.get("servico"),
                     )
                     for it in itens_ini
                 ]
@@ -1337,85 +1342,105 @@ def _renderizar_formulario_proposta(
     linhas_desc = []
     itens_calculados = []
 
+    st.caption(
+        "Selecione um serviço do catálogo e, se desejar, edite a **Descrição do Serviço** livremente "
+        "(a alteração vale apenas para esta proposta e não modifica o Catálogo de Serviços)."
+    )
+
     for idx, item in enumerate(itens_lista):
         if "uid" not in item:
             item["uid"] = uuid.uuid4().hex[:8]
         uid = item["uid"]
 
         opcoes_item = list(servicos_opcoes)
-        if item.get("servico") and item["servico"] not in opcoes_item:
-            opcoes_item.insert(0, item["servico"])
+        cat_orig = item.get("servico_catalogo") or item.get("servico")
+        if cat_orig and cat_orig not in opcoes_item:
+            opcoes_item.insert(0, cat_orig)
 
         srv_key = f"{prefixo}_srv_{uid}"
+        desc_key = f"{prefixo}_desc_{uid}"
         qtd_key = f"{prefixo}_qtd_{uid}"
         vu_key = f"{prefixo}_vu_{uid}"
         sub_key = f"{prefixo}_sub_{uid}"
 
-        srv_default = item.get("servico") if item.get("servico") in opcoes_item else (opcoes_item[0] if opcoes_item else "Outros")
+        srv_default = cat_orig if cat_orig in opcoes_item else (opcoes_item[0] if opcoes_item else "Outros")
         st.session_state.setdefault(srv_key, srv_default)
         if st.session_state[srv_key] not in opcoes_item:
             opcoes_item.insert(0, st.session_state[srv_key])
+        st.session_state.setdefault(desc_key, str(item.get("servico") or srv_default))
         st.session_state.setdefault(qtd_key, max(0.5, float(item.get("quantidade") or 1.0)))
         st.session_state.setdefault(vu_key, max(0.0, float(item.get("valor_unitario") or 0.0)))
 
-        ic1, ic2, ic3, ic4, ic5 = st.columns([2.5, 0.9, 1.2, 1.2, 0.5], vertical_alignment="bottom")
-        with ic1:
-            s_nome = st.selectbox(
-                f"Serviço #{idx + 1}",
+        with st.container(border=True):
+            s_cat = st.selectbox(
+                f"Serviço do Catálogo #{idx + 1}",
                 opcoes_item,
                 key=srv_key,
                 on_change=_atualizar_valor_servico_item,
-                args=(srv_key, vu_key, precos_servicos),
-                disabled=not pode_editar,
-            )
-        with ic2:
-            qtd_val = st.number_input(
-                f"Qtd #{idx + 1}",
-                min_value=0.5,
-                step=1.0,
-                key=qtd_key,
-                disabled=not pode_editar,
-            )
-        with ic3:
-            v_unit_val = st.number_input(
-                f"Valor Unit. #{idx + 1}",
-                min_value=0.0,
-                step=50.0,
-                format="%.2f",
-                key=vu_key,
+                args=(srv_key, vu_key, precos_servicos, desc_key),
                 disabled=not pode_editar,
             )
 
-        sub_val = float(qtd_val) * float(v_unit_val)
-        total_valor += sub_val
-        st.session_state[sub_key] = formatar_moeda(sub_val)
+            ic1, ic2, ic3, ic4, ic5 = st.columns([4.2, 0.65, 0.85, 0.85, 0.35], vertical_alignment="bottom")
+            with ic1:
+                s_desc = st.text_input(
+                    f"Descrição do Serviço #{idx + 1}",
+                    max_chars=300,
+                    key=desc_key,
+                    placeholder="Personalize a descrição do serviço para esta proposta...",
+                    disabled=not pode_editar,
+                )
+            with ic2:
+                qtd_val = st.number_input(
+                    "Qtd",
+                    min_value=0.5,
+                    step=1.0,
+                    key=qtd_key,
+                    disabled=not pode_editar,
+                )
+            with ic3:
+                v_unit_val = st.number_input(
+                    "Valor Unit.",
+                    min_value=0.0,
+                    step=50.0,
+                    format="%.2f",
+                    key=vu_key,
+                    disabled=not pode_editar,
+                )
 
-        with ic4:
-            st.text_input("Subtotal", disabled=True, key=sub_key)
-        with ic5:
-            if pode_editar and len(itens_lista) > 1 and st.button("✖", key=f"{prefixo}_rem_{uid}", width="stretch"):
-                itens_lista.pop(idx)
-                for k_rem in (srv_key, qtd_key, vu_key, sub_key):
-                    if k_rem in st.session_state:
-                        del st.session_state[k_rem]
-                st.rerun()
+            sub_val = float(qtd_val) * float(v_unit_val)
+            total_valor += sub_val
+            st.session_state[sub_key] = formatar_moeda(sub_val)
 
+            with ic4:
+                st.text_input("Subtotal", disabled=True, key=sub_key)
+            with ic5:
+                if pode_editar and len(itens_lista) > 1 and st.button("✖", key=f"{prefixo}_rem_{uid}", width="stretch"):
+                    itens_lista.pop(idx)
+                    for k_rem in (srv_key, desc_key, qtd_key, vu_key, sub_key):
+                        if k_rem in st.session_state:
+                            del st.session_state[k_rem]
+                    st.rerun()
+
+        s_nome_final = (s_desc or "").strip() or s_cat
         itens_lista[idx] = {
             "uid": uid,
-            "servico": s_nome,
+            "servico": s_nome_final,
+            "servico_catalogo": s_cat,
             "quantidade": float(qtd_val),
             "valor_unitario": float(v_unit_val),
         }
         itens_calculados.append(
             {
-                "servico": s_nome,
+                "servico": s_nome_final,
+                "servico_catalogo": s_cat,
                 "quantidade": float(qtd_val),
                 "valor_unitario": float(v_unit_val),
                 "subtotal": sub_val,
             }
         )
         linhas_desc.append(
-            f"- {s_nome} | Qtd: {qtd_val:g} | Unit.: {formatar_moeda(v_unit_val)} | Total: {formatar_moeda(sub_val)}"
+            f"- {s_nome_final} | Qtd: {qtd_val:g} | Unit.: {formatar_moeda(v_unit_val)} | Total: {formatar_moeda(sub_val)}"
         )
 
     if pode_editar and st.button("➕ Adicionar Item à Proposta", key=f"{prefixo}_btn_add_item"):
