@@ -59,23 +59,30 @@ def gerar_planilha_modelo_servicos_bytes(servicos_atuais=None):
     ws = wb.active
     ws.title = "Serviços"
 
-    cabecalhos = ["Descrição", "Valor", "Situação", "Complemento", "Categoria"]
+    cabecalhos = ["ID", "Descrição", "Valor", "Situação", "Complemento", "Categoria"]
     ws.append(cabecalhos)
 
     fill_hdr = PatternFill(start_color="0F2F34", end_color="0F2F34", fill_type="solid")
     font_hdr = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-    for col_idx in range(1, 6):
+    for col_idx in range(1, 7):
         cell = ws.cell(row=1, column=col_idx)
         cell.fill = fill_hdr
         cell.font = font_hdr
-        cell.alignment = Alignment(horizontal="left" if col_idx != 2 else "right", vertical="center")
+        if col_idx == 1:
+            alinh = "center"
+        elif col_idx == 3:
+            alinh = "right"
+        else:
+            alinh = "left"
+        cell.alignment = Alignment(horizontal=alinh, vertical="center")
     ws.row_dimensions[1].height = 24
 
-    ws.column_dimensions["A"].width = 44
-    ws.column_dimensions["B"].width = 16
-    ws.column_dimensions["C"].width = 14
-    ws.column_dimensions["D"].width = 54
-    ws.column_dimensions["E"].width = 28
+    ws.column_dimensions["A"].width = 10
+    ws.column_dimensions["B"].width = 44
+    ws.column_dimensions["C"].width = 16
+    ws.column_dimensions["D"].width = 14
+    ws.column_dimensions["E"].width = 54
+    ws.column_dimensions["F"].width = 28
 
     buf = io.BytesIO()
     wb.save(buf)
@@ -110,40 +117,74 @@ def filtrar_servicos_exportacao(servicos_lista, situacao="Todos", categorias_sel
 
 
 def gerar_planilha_exportacao_servicos_bytes(servicos_lista):
-    """Exporta serviços cadastrados em .xlsx seguindo exatamente o formato da planilha modelo."""
+    """Exporta serviços cadastrados em .xlsx com ID (sombreado) no mesmo formato da planilha modelo."""
     wb = Workbook()
     ws = wb.active
     ws.title = "Serviços"
 
-    cabecalhos = ["Descrição", "Valor", "Situação", "Complemento", "Categoria"]
+    cabecalhos = ["ID", "Descrição", "Valor", "Situação", "Complemento", "Categoria"]
     ws.append(cabecalhos)
 
     fill_hdr = PatternFill(start_color="0F2F34", end_color="0F2F34", fill_type="solid")
     font_hdr = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
-    for col_idx in range(1, 6):
+    for col_idx in range(1, 7):
         cell = ws.cell(row=1, column=col_idx)
         cell.fill = fill_hdr
         cell.font = font_hdr
-        cell.alignment = Alignment(horizontal="left" if col_idx != 2 else "right", vertical="center")
+        if col_idx == 1:
+            alinh = "center"
+        elif col_idx == 3:
+            alinh = "right"
+        else:
+            alinh = "left"
+        cell.alignment = Alignment(horizontal=alinh, vertical="center")
     ws.row_dimensions[1].height = 24
 
-    for idx_r, s in enumerate(servicos_lista or [], start=2):
-        ws.cell(row=idx_r, column=1, value=str(s.get("nome") or "")[:140])
-        c_val = ws.cell(row=idx_r, column=2, value=float(s.get("valor_padrao") or 0.0))
-        c_val.number_format = "#,##0.00"
-        ws.cell(row=idx_r, column=3, value="Ativo" if s.get("ativo", True) else "Inativo")
-        ws.cell(row=idx_r, column=4, value=str(s.get("descricao") or "")[:500])
-        ws.cell(row=idx_r, column=5, value=str(s.get("categoria") or "")[:100])
+    fill_id = PatternFill(start_color="F1F5F9", end_color="F1F5F9", fill_type="solid")
+    font_id = Font(name="Calibri", size=11, color="475569")
 
-    ws.column_dimensions["A"].width = 44
-    ws.column_dimensions["B"].width = 16
-    ws.column_dimensions["C"].width = 14
-    ws.column_dimensions["D"].width = 54
-    ws.column_dimensions["E"].width = 28
+    for idx_r, s in enumerate(servicos_lista or [], start=2):
+        c_id = ws.cell(row=idx_r, column=1, value=int(s["id"]) if s.get("id") is not None else "")
+        c_id.fill = fill_id
+        c_id.font = font_id
+        c_id.alignment = Alignment(horizontal="center", vertical="center")
+
+        ws.cell(row=idx_r, column=2, value=str(s.get("nome") or "")[:140])
+        c_val = ws.cell(row=idx_r, column=3, value=float(s.get("valor_padrao") or 0.0))
+        c_val.number_format = "#,##0.00"
+        ws.cell(row=idx_r, column=4, value="Ativo" if s.get("ativo", True) else "Inativo")
+        ws.cell(row=idx_r, column=5, value=str(s.get("descricao") or "")[:500])
+        ws.cell(row=idx_r, column=6, value=str(s.get("categoria") or "")[:100])
+
+    ws.column_dimensions["A"].width = 10
+    ws.column_dimensions["B"].width = 44
+    ws.column_dimensions["C"].width = 16
+    ws.column_dimensions["D"].width = 14
+    ws.column_dimensions["E"].width = 54
+    ws.column_dimensions["F"].width = 28
 
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+def _converter_id_planilha(raw_id):
+    """Converte o ID da planilha. Retorna (id_int_ou_none, erro_id_str)."""
+    if raw_id is None or (isinstance(raw_id, float) and pd.isna(raw_id)):
+        return None, ""
+    if isinstance(raw_id, bool):
+        return None, str(raw_id)
+    if isinstance(raw_id, (int, float)):
+        if float(raw_id).is_integer() and int(raw_id) > 0:
+            return int(raw_id), ""
+        return None, str(raw_id)
+    s = str(raw_id).strip()
+    if not s:
+        return None, ""
+    s_num = s[:-2] if s.endswith(".0") and s[:-2].isdigit() else s
+    if s_num.isdigit() and int(s_num) > 0:
+        return int(s_num), ""
+    return None, s
 
 
 def _resolver_categoria_planilha(raw_cat, mapa_id, mapa_desc_norm):
@@ -197,7 +238,8 @@ def ler_planilha_servicos_bytes(conteudo_bytes, nome_arquivo="", categorias_list
     cols_norm = {col: _normalizar_cabecalho(col) for col in df_raw.columns}
     norm_para_col = {v: k for k, v in cols_norm.items()}
 
-    # Suporta o padrão atual (Descrição, Valor, Situação, Complemento, Categoria) e o legado (Serviço, Valor, Situação, Descrição)
+    # Suporta o padrão atual (ID, Descrição, Valor, Situação, Complemento, Categoria) e formatos anteriores sem ID
+    col_id = None
     col_nome = None
     col_comp = None
     col_valor = None
@@ -208,7 +250,9 @@ def ler_planilha_servicos_bytes(conteudo_bytes, nome_arquivo="", categorias_list
     tem_col_complemento = any(v in ("complemento", "escopo", "observacoes", "detalhes") for v in cols_norm.values())
 
     for col, norm in cols_norm.items():
-        if norm in ("valor", "valor padrao", "valor referencia", "valor de referencia", "preco"):
+        if norm in ("id", "codigo", "cod", "id servico", "codigo servico"):
+            col_id = col
+        elif norm in ("valor", "valor padrao", "valor referencia", "valor de referencia", "preco"):
             col_valor = col
         elif norm in ("situacao", "status", "ativo"):
             col_sit = col
@@ -263,7 +307,8 @@ def ler_planilha_servicos_bytes(conteudo_bytes, nome_arquivo="", categorias_list
         mapa_cat_desc[_normalizar_cabecalho(desc_c)] = (cid_c, desc_c)
 
     registros = []
-    vistos = set()
+    vistos_nome = set()
+    vistos_id = set()
     duplicados_planilha = []
 
     for idx_linha, row in df_raw.iterrows():
@@ -273,6 +318,12 @@ def ler_planilha_servicos_bytes(conteudo_bytes, nome_arquivo="", categorias_list
         nome = str(raw_nome).strip()[:140]
         if not nome:
             continue
+
+        if col_id is not None:
+            id_srv, id_invalido = _converter_id_planilha(row[col_id])
+        else:
+            id_srv, id_invalido = None, ""
+
         valor = _converter_valor_planilha(row[col_valor])
         ativo = _converter_situacao_planilha(row[col_sit])
         if col_comp is not None:
@@ -287,12 +338,20 @@ def ler_planilha_servicos_bytes(conteudo_bytes, nome_arquivo="", categorias_list
             cat_id, cat_lbl, cat_nao_enc = None, "", False
 
         chave_norm = _normalizar_chave_descricao(nome)
-        if chave_norm in vistos:
-            duplicados_planilha.append(f"Linha {idx_linha + 2}: {nome}")
+        if chave_norm in vistos_nome:
+            duplicados_planilha.append(f"Linha {idx_linha + 2}: {nome} (descrição repetida)")
             continue
-        vistos.add(chave_norm)
+        if id_srv is not None and id_srv in vistos_id:
+            duplicados_planilha.append(f"Linha {idx_linha + 2}: ID #{id_srv} repetido")
+            continue
+        vistos_nome.add(chave_norm)
+        if id_srv is not None:
+            vistos_id.add(id_srv)
+
         registros.append(
             {
+                "id": id_srv,
+                "id_invalido": id_invalido,
                 "nome": nome,
                 "valor_padrao": round(valor, 2),
                 "ativo": ativo,
@@ -307,6 +366,47 @@ def ler_planilha_servicos_bytes(conteudo_bytes, nome_arquivo="", categorias_list
         return None, duplicados_planilha, "Nenhum serviço válido encontrado na planilha (verifique a coluna 'Descrição')."
 
     return registros, duplicados_planilha, None
+
+
+def classificar_registros_importacao_servicos(registros, servicos_atuais):
+    """Classifica cada linha da planilha em 'incluir', 'atualizar' ou 'bloquear' pela regra ID + Descrição."""
+    mapa_id = {int(s["id"]): str(s["nome"] or "") for s in (servicos_atuais or [])}
+    mapa_nome = {_normalizar_chave_descricao(s["nome"]): int(s["id"]) for s in (servicos_atuais or [])}
+
+    analisados = []
+    for r in registros or []:
+        item = dict(r)
+        sid = item.get("id")
+        id_inv = str(item.get("id_invalido") or "").strip()
+        chave_nome = _normalizar_chave_descricao(item["nome"])
+
+        if id_inv:
+            item["acao"] = "bloquear"
+            item["status_texto"] = f"⛔ Bloqueado: ID inválido ('{id_inv}')"
+        elif sid is not None:
+            if int(sid) not in mapa_id:
+                item["acao"] = "bloquear"
+                item["status_texto"] = f"⛔ Bloqueado: ID #{sid} não encontrado (deixe em branco para incluir)"
+            elif _normalizar_chave_descricao(mapa_id[int(sid)]) != chave_nome:
+                item["acao"] = "bloquear"
+                item["status_texto"] = (
+                    f"⛔ Bloqueado: ID #{sid} pertence a '{mapa_id[int(sid)]}' (Descrição não confere)"
+                )
+            else:
+                item["acao"] = "atualizar"
+                item["status_texto"] = f"🔄 Atualizar (ID #{sid})"
+        else:
+            if chave_nome in mapa_nome:
+                item["acao"] = "bloquear"
+                item["status_texto"] = (
+                    f"⛔ Bloqueado: Descrição já existe (ID #{mapa_nome[chave_nome]}) — informe o ID para atualizar"
+                )
+            else:
+                item["acao"] = "incluir"
+                item["status_texto"] = "✅ Incluir novo"
+
+        analisados.append(item)
+    return analisados
 
 
 def existe_servico_com_descricao(descricao_nome, ignorar_id=None):
@@ -374,44 +474,76 @@ def verificar_uso_servico(nome_servico):
 
 
 def importar_servicos_em_massa(registros, callback_progresso=None):
-    """Inclui somente serviços novos (bloqueia descrições já existentes no catálogo)."""
+    """Inclui serviços novos (sem ID + Descrição inédita) e atualiza existentes (ID + Descrição correspondentes)."""
     conn = conectar_db()
     cur = conn.cursor()
-    existentes = {
-        _normalizar_chave_descricao(r[1]): int(r[0])
-        for r in cur.execute("SELECT id, nome FROM servicos").fetchall()
-    }
+    rows_db = cur.execute("SELECT id, nome FROM servicos").fetchall()
+    mapa_por_id = {int(r[0]): _normalizar_chave_descricao(r[1]) for r in rows_db}
+    mapa_por_nome = {_normalizar_chave_descricao(r[1]): int(r[0]) for r in rows_db}
+
     incluidos = 0
+    atualizados = 0
     bloqueados = []
     total = max(1, len(registros))
 
     for idx, item in enumerate(registros, start=1):
+        sid = item.get("id")
+        id_inv = str(item.get("id_invalido") or "").strip()
         chave = _normalizar_chave_descricao(item["nome"])
-        if chave in existentes:
+        cat_id_ins = item.get("categoria_id")
+        cat_id_val = int(cat_id_ins) if cat_id_ins is not None else None
+
+        if id_inv:
             bloqueados.append(item["nome"])
+        elif sid is not None:
+            sid_int = int(sid)
+            if sid_int in mapa_por_id and mapa_por_id[sid_int] == chave:
+                cur.execute(
+                    """
+                    UPDATE servicos
+                    SET descricao = ?, valor_padrao = ?, ativo = ?, categoria_id = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        item["descricao"][:500],
+                        float(item["valor_padrao"]),
+                        1 if item["ativo"] else 0,
+                        cat_id_val,
+                        sid_int,
+                    ),
+                )
+                atualizados += 1
+            else:
+                bloqueados.append(item["nome"])
         else:
-            cat_id_ins = item.get("categoria_id")
-            cur.execute(
-                """
-                INSERT INTO servicos (nome, descricao, valor_padrao, ativo, categoria_id)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (
-                    item["nome"][:140],
-                    item["descricao"][:500],
-                    float(item["valor_padrao"]),
-                    1 if item["ativo"] else 0,
-                    int(cat_id_ins) if cat_id_ins is not None else None,
-                ),
-            )
-            existentes[chave] = int(cur.lastrowid) if cur.lastrowid is not None else -1
-            incluidos += 1
+            if chave in mapa_por_nome:
+                bloqueados.append(item["nome"])
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO servicos (nome, descricao, valor_padrao, ativo, categoria_id)
+                    VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        item["nome"][:140],
+                        item["descricao"][:500],
+                        float(item["valor_padrao"]),
+                        1 if item["ativo"] else 0,
+                        cat_id_val,
+                    ),
+                )
+                novo_id = int(cur.lastrowid) if cur.lastrowid is not None else -1
+                mapa_por_nome[chave] = novo_id
+                if novo_id > 0:
+                    mapa_por_id[novo_id] = chave
+                incluidos += 1
+
         if callback_progresso is not None:
             callback_progresso(idx, total, item["nome"])
 
     conn.commit()
     conn.close()
-    return incluidos, bloqueados
+    return incluidos, atualizados, bloqueados
 
 
 def _label_com_limite(titulo, limite):
@@ -912,9 +1044,10 @@ def renderizar_tela_servicos(pode_editar=True, pode_excluir=False):
 
         with st.expander("📊 Importar Serviços via Excel (.xls / .xlsx)", expanded=False):
             st.caption(
-                "Baixe a planilha modelo em branco com as colunas (**Descrição**, **Valor**, **Situação**, **Complemento** e **Categoria**). "
-                "Na coluna **Categoria**, você pode informar o **código (ID)** ou a **descrição** da categoria cadastrada. "
-                "Não é permitida a importação de serviços com a mesma **Descrição** de um serviço já existente no catálogo."
+                "Baixe a planilha modelo em branco com as colunas (**ID**, **Descrição**, **Valor**, **Situação**, **Complemento** e **Categoria**). "
+                "Deixe o **ID em branco** para incluir novos serviços (bloqueia descrições já existentes). "
+                "Para **atualizar** serviços existentes, exporte a planilha mantendo o **ID** e a **Descrição** originais e altere os demais campos. "
+                "Na coluna **Categoria**, informe o **código (ID)** ou a **descrição** da categoria cadastrada."
             )
             modelo_bytes = gerar_planilha_modelo_servicos_bytes()
 
@@ -944,30 +1077,29 @@ def renderizar_tela_servicos(pode_editar=True, pode_excluir=False):
                     st.error(erro_imp)
                 else:
                     servicos_atuais = obter_servicos_cadastrados(apenas_ativos=False)
-                    chaves_existentes = {_normalizar_chave_descricao(s["nome"]) for s in servicos_atuais}
+                    analisados = classificar_registros_importacao_servicos(registros_imp, servicos_atuais)
 
-                    registros_novos = [
-                        r for r in registros_imp if _normalizar_chave_descricao(r["nome"]) not in chaves_existentes
-                    ]
-                    registros_bloqueados = [
-                        r for r in registros_imp if _normalizar_chave_descricao(r["nome"]) in chaves_existentes
-                    ]
+                    registros_incluir = [r for r in analisados if r["acao"] == "incluir"]
+                    registros_atualizar = [r for r in analisados if r["acao"] == "atualizar"]
+                    registros_bloqueados = [r for r in analisados if r["acao"] == "bloquear"]
+                    registros_aplicaveis = [r for r in analisados if r["acao"] in ("incluir", "atualizar")]
+
                     cats_nao_enc = [
                         f"{r['nome']} ('{r['categoria_label']}')"
-                        for r in registros_novos
+                        for r in registros_aplicaveis
                         if r.get("categoria_nao_encontrada")
                     ]
 
                     if dup_planilha:
                         st.warning(
-                            "⚠️ Foram encontradas descrições duplicadas dentro da própria planilha (ignoradas): "
+                            "⚠️ Foram encontradas linhas duplicadas dentro da própria planilha (ignoradas): "
                             + "; ".join(dup_planilha[:8])
                             + ("..." if len(dup_planilha) > 8 else "")
                         )
 
                     if registros_bloqueados:
                         st.warning(
-                            f"⛔ **{len(registros_bloqueados)} serviço(s)** já existem no catálogo com a mesma Descrição e **não serão importados**."
+                            f"⛔ **{len(registros_bloqueados)} linha(s)** foram bloqueadas (descrição já existente sem ID ou ID divergente) e **não serão processadas**."
                         )
 
                     if cats_nao_enc:
@@ -975,18 +1107,20 @@ def renderizar_tela_servicos(pode_editar=True, pode_excluir=False):
                             "⚠️ Categoria não localizada no cadastro para: "
                             + "; ".join(cats_nao_enc[:6])
                             + ("..." if len(cats_nao_enc) > 6 else "")
-                            + ". Estes itens serão importados como **Sem categoria** (ou cadastre a categoria antes de importar)."
+                            + ". Estes itens ficarão como **Sem categoria** (ou cadastre a categoria antes de importar)."
                         )
 
                     st.info(
-                        f"**Análise concluída:** {len(registros_imp)} registro(s) analisado(s) — "
-                        f"**{len(registros_novos)}** novo(s) serviço(s) pronto(s) para importar e "
-                        f"**{len(registros_bloqueados)}** bloqueado(s) por descrição já existente."
+                        f"**Análise concluída:** {len(analisados)} registro(s) analisado(s) — "
+                        f"**{len(registros_incluir)}** novo(s) para incluir, "
+                        f"**{len(registros_atualizar)}** existente(s) para atualizar e "
+                        f"**{len(registros_bloqueados)}** bloqueado(s)."
                     )
 
                     df_prev_imp = pd.DataFrame(
                         [
                             {
+                                "ID": str(r["id"]) if r.get("id") is not None else (r.get("id_invalido") or "Novo"),
                                 "Descrição": r["nome"],
                                 "Valor": formatar_moeda(r["valor_padrao"]),
                                 "Situação": "🟢 Ativo" if r["ativo"] else "⚪ Inativo",
@@ -996,13 +1130,9 @@ def renderizar_tela_servicos(pode_editar=True, pode_excluir=False):
                                     if r.get("categoria_nao_encontrada")
                                     else (r.get("categoria_label") or "—")
                                 ),
-                                "Status Análise": (
-                                    "⛔ Já existe (bloqueado)"
-                                    if _normalizar_chave_descricao(r["nome"]) in chaves_existentes
-                                    else "✅ Incluir"
-                                ),
+                                "Status Análise": r["status_texto"],
                             }
-                            for r in registros_imp
+                            for r in analisados
                         ]
                     )
                     st.dataframe(
@@ -1012,39 +1142,48 @@ def renderizar_tela_servicos(pode_editar=True, pode_excluir=False):
                         alt="Pré-visualização da análise de importação de serviços",
                     )
 
-                    if not registros_novos:
+                    if not registros_aplicaveis:
                         st.error(
-                            "⛔ Importação bloqueada: todos os serviços da planilha possuem Descrição já existente no catálogo."
+                            "⛔ Importação bloqueada: nenhum registro válido para inclusão ou atualização na planilha."
                         )
                     else:
+                        partes_btn = []
+                        if registros_incluir:
+                            partes_btn.append(f"{len(registros_incluir)} incluir")
+                        if registros_atualizar:
+                            partes_btn.append(f"{len(registros_atualizar)} atualizar")
+                        rotulo_btn = f"✅ Confirmar Importação ({' · '.join(partes_btn)})"
                         if st.button(
-                            f"✅ Confirmar Importação ({len(registros_novos)} novo(s) serviço(s))",
+                            rotulo_btn,
                             type="primary",
                             width="stretch",
                             key="btn_confirmar_import_servicos",
                         ):
-                            barra = st.progress(0, text="⏳ Iniciando importação dos serviços...")
+                            barra = st.progress(0, text="⏳ Iniciando processamento da planilha...")
 
                             def _atualizar_barra(atual, tot, nome_item):
                                 pct = int(round((atual / float(tot)) * 100))
                                 barra.progress(
                                     min(100, max(0, pct)),
-                                    text=f"⏳ Importando ({atual}/{tot}): {nome_item[:50]}",
+                                    text=f"⏳ Processando ({atual}/{tot}): {nome_item[:50]}",
                                 )
 
-                            inc, bloq = importar_servicos_em_massa(registros_novos, callback_progresso=_atualizar_barra)
+                            inc, atu, bloq = importar_servicos_em_massa(
+                                registros_aplicaveis, callback_progresso=_atualizar_barra
+                            )
                             barra.progress(100, text="✅ Importação concluída!")
                             st.session_state["serv_upload_nonce"] += 1
-                            msg_res = f"✅ Importação concluída: {inc} serviço(s) incluído(s)!"
-                            if bloq or registros_bloqueados:
-                                tot_bloq = len(bloq) + len(registros_bloqueados)
-                                msg_res += f" ({tot_bloq} ignorado(s) por descrição já existente)."
+                            msg_res = f"✅ Importação concluída: {inc} serviço(s) incluído(s) e {atu} atualizado(s)!"
+                            tot_bloq = len(bloq) + len(registros_bloqueados)
+                            if tot_bloq:
+                                msg_res += f" ({tot_bloq} linha(s) bloqueada(s))."
                             st.session_state.msg_sucesso_servico = msg_res
                             st.rerun()
 
     with st.expander("📤 Exportar Serviços para Excel (.xlsx)", expanded=False):
         st.caption(
-            "Exporte a listagem de serviços no mesmo formato da planilha modelo (**Descrição**, **Valor**, **Situação**, **Complemento**, **Categoria**)."
+            "Exporte a listagem de serviços com o **ID** no mesmo formato da planilha modelo (**ID**, **Descrição**, **Valor**, **Situação**, **Complemento**, **Categoria**). "
+            "Mantenha o **ID** e a **Descrição** ao reimportar caso queira atualizar os demais campos em massa."
         )
         cexp1, cexp2 = st.columns([1.2, 2.3])
         with cexp1:
