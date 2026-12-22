@@ -608,9 +608,9 @@ def montar_html_proposta(
                     <thead>
                         <tr>
                             <th>Serviço</th>
-                            <th class="col-num">Valor unitário</th>
-                            <th class="col-qtd">Quantidade</th>
-                            <th class="col-num">Valor total</th>
+                            <th class="col-num">Valor Unitário(R$)</th>
+                            <th class="col-qtd">Qtd</th>
+                            <th class="col-num">Subtotal(R$)</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -795,9 +795,9 @@ def gerar_pdf_proposta_bytes(
         retangulo(45, y_hdr, 505, 20, fill_rgb=(0.945, 0.961, 0.976))
         linha(45, y_hdr, 550, y_hdr, stroke_rgb=(0.796, 0.835, 0.882), line_w=1.2)
         texto(52, y_hdr + 6, "Serviço", bold=True, size=9, rgb=(0.059, 0.184, 0.204))
-        texto(330, y_hdr + 6, "Valor unitário", bold=True, size=9, rgb=(0.059, 0.184, 0.204))
-        texto(422, y_hdr + 6, "Qtd", bold=True, size=9, rgb=(0.059, 0.184, 0.204))
-        texto(468, y_hdr + 6, "Valor total", bold=True, size=9, rgb=(0.059, 0.184, 0.204))
+        texto(320, y_hdr + 6, "Valor Unitário(R$)", bold=True, size=8.8, rgb=(0.059, 0.184, 0.204))
+        texto(420, y_hdr + 6, "Qtd", bold=True, size=8.8, rgb=(0.059, 0.184, 0.204))
+        texto(462, y_hdr + 6, "Subtotal(R$)", bold=True, size=8.8, rgb=(0.059, 0.184, 0.204))
         return y_hdr - 6
 
     y = desenhar_cabecalho_tabela(y)
@@ -809,7 +809,7 @@ def gerar_pdf_proposta_bytes(
         for it in itens:
             linhas_srv = []
             for raw_s in str(it["servico"]).splitlines():
-                linhas_srv.extend(_quebrar_linha_pdf_largura(raw_s, 268, size=9.2, bold=False))
+                linhas_srv.extend(_quebrar_linha_pdf_largura(raw_s, 260, size=9.2, bold=False))
             row_h = max(20, len(linhas_srv) * 13 + 8)
             if y - row_h < 90:
                 y = nova_pagina()
@@ -817,9 +817,9 @@ def gerar_pdf_proposta_bytes(
             ty = y - 10
             for idx_s, ls in enumerate(linhas_srv):
                 texto(52, ty - idx_s * 13, ls, bold=False, size=9.2, rgb=(0.118, 0.161, 0.231))
-            texto(330, ty, formatar_moeda(it["valor_unitario"]), bold=False, size=9.2, rgb=(0.118, 0.161, 0.231))
-            texto(425, ty, f"{it['quantidade']:g}", bold=False, size=9.2, rgb=(0.118, 0.161, 0.231))
-            texto(468, ty, formatar_moeda(it["valor_total"]), bold=True, size=9.2, rgb=(0.059, 0.322, 0.341))
+            texto(320, ty, formatar_moeda(it["valor_unitario"]), bold=False, size=9.2, rgb=(0.118, 0.161, 0.231))
+            texto(422, ty, f"{it['quantidade']:g}", bold=False, size=9.2, rgb=(0.118, 0.161, 0.231))
+            texto(462, ty, formatar_moeda(it["valor_total"]), bold=True, size=9.2, rgb=(0.059, 0.322, 0.341))
             y -= row_h
             linha(45, y + 2, 550, y + 2, stroke_rgb=(0.886, 0.910, 0.941), line_w=0.6)
 
